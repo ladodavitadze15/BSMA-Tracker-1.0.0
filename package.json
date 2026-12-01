@@ -1,13 +1,14 @@
 {
   "name": "bsma-tracker",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "description": "Windows desktop academic tracker for Batumi State Maritime Academy (BSMA) students.",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "shortcut": "powershell -ExecutionPolicy Bypass -File scripts/create-shortcut.ps1",
     "dist": "electron-builder --win",
-    "dist:dir": "electron-builder --win --dir"
+    "dist:dir": "electron-builder --win --dir",
+    "keygen": "node tools/keygen.js"
   },
   "keywords": [
     "bsma",

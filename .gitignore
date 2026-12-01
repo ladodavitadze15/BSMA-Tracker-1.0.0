@@ -11,9 +11,17 @@ release/
 npm-debug.log*
 .env
 .env.*
+*.pem
+*.key
 auth-vault.json
 session.json
+license-state.json
+chat-hub-store.json
+community-db.json
+community-config.json
 syllabus-cache/
+tools/
+generated-keys*.txt
 
 # OS / Editor files
 .DS_Store

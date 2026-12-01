@@ -22,78 +22,188 @@
 
   <!-- LOGIN VIEW -->
   <div id="login-view" class="login-shell">
-    <div class="login-card glass-panel">
-      <div class="login-top-row">
-        <div class="login-brand-group">
-          <img src="../../assets/icon.png" alt="BSMA App Icon" class="brand-icon-img" />
-          <div class="brand-badge">BSMA</div>
-          <span class="portal-chip" data-i18n="portalBadge">Navigation &amp; Academy Portal</span>
+    <!-- MARITIME OCEAN WAVES & MOVING SHIPS AROUND UI BORDERS -->
+    <div id="maritime-backdrop" class="maritime-backdrop" aria-hidden="true">
+      <div class="maritime-stars"></div>
+      <div class="maritime-lighthouse-beam"></div>
+      <div class="maritime-compass-bg"></div>
+
+      <div class="maritime-horizon">
+        <div class="sea-wave-layer sea-wave-back">
+          <svg viewBox="0 0 1440 160" preserveAspectRatio="none">
+            <path d="M0,74 C180,32 360,116 540,74 C720,32 900,116 1080,74 C1260,32 1350,96 1440,74 L1440,160 L0,160 Z" />
+          </svg>
+          <svg viewBox="0 0 1440 160" preserveAspectRatio="none">
+            <path d="M0,74 C180,32 360,116 540,74 C720,32 900,116 1080,74 C1260,32 1350,96 1440,74 L1440,160 L0,160 Z" />
+          </svg>
         </div>
-        <button id="login-lang-btn" type="button" class="lang-pill">EN / ქარ</button>
+
+        <div class="ship-vessel ship-cargo">
+          <svg viewBox="0 0 220 82" fill="none">
+            <!-- Soft glowing water wake -->
+            <ellipse cx="95" cy="70" rx="84" ry="5" fill="rgba(56,189,248,0.22)" />
+            <!-- Hull -->
+            <path d="M18 52 L172 52 L198 38 L206 39 L194 64 C190 68 184 70 176 70 L32 70 C24 70 18 64 16 56 Z" fill="url(#hullGrad1)" stroke="rgba(125,211,252,0.45)" stroke-width="1.2"/>
+            <!-- Waterline stripe -->
+            <path d="M22 62 L192 62" stroke="#38bdf8" stroke-width="2" stroke-opacity="0.7" />
+            <!-- Cargo containers -->
+            <rect x="44" y="40" width="24" height="12" rx="1.5" fill="#0284c7" stroke="rgba(186,230,253,0.4)" stroke-width="0.8"/>
+            <rect x="70" y="40" width="24" height="12" rx="1.5" fill="#2563eb" stroke="rgba(186,230,253,0.4)" stroke-width="0.8"/>
+            <rect x="96" y="40" width="24" height="12" rx="1.5" fill="#0d9488" stroke="rgba(186,230,253,0.4)" stroke-width="0.8"/>
+            <rect x="57" y="29" width="24" height="11" rx="1.5" fill="#3b82f6" stroke="rgba(186,230,253,0.4)" stroke-width="0.8"/>
+            <rect x="83" y="29" width="24" height="11" rx="1.5" fill="#0ea5e9" stroke="rgba(186,230,253,0.4)" stroke-width="0.8"/>
+            <!-- Bridge & superstructure -->
+            <path d="M126 52 L126 22 L152 22 L158 34 L158 52 Z" fill="#cbd5e1" fill-opacity="0.9"/>
+            <rect x="131" y="26" width="18" height="5" rx="1" fill="#0f172a"/>
+            <!-- Mast & Radar -->
+            <line x1="140" y1="22" x2="140" y2="7" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round"/>
+            <line x1="133" y1="12" x2="147" y2="12" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round"/>
+            <!-- Navigation light -->
+            <circle cx="140" cy="6" r="2.6" fill="#34d399" />
+            <circle cx="195" cy="40" r="2" fill="#facc15" />
+            <!-- Funnel -->
+            <path d="M114 38 L122 38 L124 26 L116 26 Z" fill="#f59e0b" />
+            <defs>
+              <linearGradient id="hullGrad1" x1="16" y1="38" x2="198" y2="70" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0f172a" />
+                <stop offset="100%" stop-color="#1e3a5f" />
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+
+        <div class="sea-wave-layer sea-wave-mid">
+          <svg viewBox="0 0 1440 160" preserveAspectRatio="none">
+            <path d="M0,88 C200,126 380,46 580,88 C780,130 960,48 1160,88 C1300,116 1380,68 1440,88 L1440,160 L0,160 Z" />
+          </svg>
+          <svg viewBox="0 0 1440 160" preserveAspectRatio="none">
+            <path d="M0,88 C200,126 380,46 580,88 C780,130 960,48 1160,88 C1300,116 1380,68 1440,88 L1440,160 L0,160 Z" />
+          </svg>
+        </div>
+
+        <div class="ship-vessel ship-pilot">
+          <svg viewBox="0 0 140 58" fill="none">
+            <ellipse cx="70" cy="49" rx="52" ry="4" fill="rgba(52,211,153,0.2)" />
+            <!-- Facing left -->
+            <path d="M10 34 L118 34 L126 44 C124 49 116 50 108 50 L28 50 C20 50 14 45 10 34 Z" fill="#1e293b" stroke="rgba(94,234,212,0.5)" stroke-width="1.2"/>
+            <path d="M18 43 L121 43" stroke="#2dd4bf" stroke-width="1.8" stroke-opacity="0.75"/>
+            <path d="M44 34 L52 18 L86 18 L92 34 Z" fill="#e2e8f0" fill-opacity="0.92"/>
+            <rect x="53" y="21" width="18" height="4.5" rx="1" fill="#0f172a"/>
+            <line x1="69" y1="18" x2="69" y2="7" stroke="#e2e8f0" stroke-width="1.6"/>
+            <circle cx="69" cy="6" r="2.2" fill="#38bdf8"/>
+            <circle cx="15" cy="34" r="1.8" fill="#fb7185"/>
+          </svg>
+        </div>
+
+        <div class="sea-wave-layer sea-wave-front">
+          <svg viewBox="0 0 1440 160" preserveAspectRatio="none">
+            <path d="M0,104 C220,64 420,138 660,100 C900,62 1100,136 1440,104 L1440,160 L0,160 Z" />
+          </svg>
+          <svg viewBox="0 0 1440 160" preserveAspectRatio="none">
+            <path d="M0,104 C220,64 420,138 660,100 C900,62 1100,136 1440,104 L1440,160 L0,160 Z" />
+          </svg>
+        </div>
       </div>
-      <h1 data-i18n="appName">Student Tracker</h1>
-      <p class="subtitle" data-i18n="loginSubtitle">Sign in with your study.bsma.edu.ge student account (works for all BSMA Navigation &amp; Academy students). Credentials stay encrypted locally via Windows DPAPI.</p>
+    </div>
 
-      <div id="login-status" class="info-banner hidden" style="margin-bottom:14px;"></div>
+    <div class="login-stage">
+      <div id="login-card-3d" class="login-card glass-panel card-3d">
+        <div class="card-3d-shine" aria-hidden="true"></div>
 
-      <div id="saved-accounts-section" class="saved-accounts-section hidden">
-        <div class="saved-accounts-title" data-i18n="savedAccountsTitle">Saved Accounts on This PC</div>
-        <div id="saved-accounts-list" class="saved-accounts-list"></div>
-        <div class="login-divider"><span data-i18n="orUseCredentials">or sign in with another student account</span></div>
-      </div>
-
-      <form id="login-form">
-        <div class="field">
-          <label for="username" data-i18n="studentIdLabel">Student ID / Username</label>
-          <input id="username" type="text" data-i18n-placeholder="studentIdPlaceholder" placeholder="Student ID or portal username" required autocomplete="username" />
-        </div>
-
-        <div class="field">
-          <label for="password" data-i18n="passwordLabel">Password</label>
-          <div class="password-input-wrap">
-            <input id="password" type="password" data-i18n-placeholder="passwordPlaceholder" placeholder="Enter your portal password" required autocomplete="current-password" />
-            <button id="toggle-password-btn" type="button" class="password-toggle-btn" title="Show or hide password" aria-label="Show or hide password">👁</button>
+        <!-- 3D FLOATING ANIMATED ICON ON TOP -->
+        <div class="login-hero-emblem" aria-hidden="true">
+          <div class="emblem-halo"></div>
+          <div class="compass-ring compass-ring-outer"></div>
+          <div class="compass-ring compass-ring-inner"></div>
+          <div class="emblem-core">
+            <img src="../../assets/icon.png" alt="BSMA App Icon" class="hero-emblem-img" />
           </div>
+          <span class="emblem-spark spark-1">✦</span>
+          <span class="emblem-spark spark-2">◆</span>
         </div>
 
-        <div id="sms-field" class="field hidden">
-          <div class="sms-label-row">
-            <label for="smsCode" data-i18n="smsLabel" style="margin-bottom:0;">SMS Verification Code</label>
-            <button id="cancel-sms-btn" type="button" class="link-btn" data-i18n="cancelSmsBtn">Cancel / Different student</button>
+        <div class="login-top-row login-stagger">
+          <div class="login-brand-group">
+            <div class="brand-badge">BSMA</div>
+            <span class="portal-chip" data-i18n="portalBadge">Navigation &amp; Academy Portal</span>
           </div>
-          <input id="smsCode" type="text" inputmode="numeric" data-i18n-placeholder="smsPlaceholder" placeholder="Enter SMS code" />
+          <button id="login-lang-btn" type="button" class="lang-pill">EN / ქარ</button>
+        </div>
+        <h1 class="login-stagger" data-i18n="appName">Student Tracker</h1>
+        <p class="subtitle login-stagger" data-i18n="loginSubtitle">Sign in with your study.bsma.edu.ge student account (works for all BSMA Navigation &amp; Academy students). Credentials stay encrypted locally via Windows DPAPI.</p>
+
+        <div id="login-status" class="info-banner hidden" style="margin-bottom:14px;"></div>
+
+        <div id="saved-accounts-section" class="saved-accounts-section login-stagger hidden">
+          <div class="saved-accounts-title" data-i18n="savedAccountsTitle">Saved Accounts on This PC</div>
+          <div id="saved-accounts-list" class="saved-accounts-list"></div>
+          <div class="login-divider"><span data-i18n="orUseCredentials">or sign in with another student account</span></div>
         </div>
 
-        <label class="checkbox-row">
-          <input id="remember" type="checkbox" checked />
-          <span data-i18n="rememberMe">Remember account on this PC</span>
-        </label>
+        <form id="login-form" class="login-stagger">
+          <div class="field">
+            <label for="username" data-i18n="studentIdLabel">Student ID / Username</label>
+            <input id="username" type="text" data-i18n-placeholder="studentIdPlaceholder" placeholder="Student ID or portal username" required autocomplete="username" />
+          </div>
 
-        <div id="login-error" class="error-banner hidden"></div>
+          <div class="field">
+            <label for="password" data-i18n="passwordLabel">Password</label>
+            <div class="password-input-wrap">
+              <input id="password" type="password" data-i18n-placeholder="passwordPlaceholder" placeholder="Enter your portal password" required autocomplete="current-password" />
+              <button id="toggle-password-btn" type="button" class="password-toggle-btn" title="Show or hide password" aria-label="Show or hide password">👁</button>
+            </div>
+            <div id="saved-pass-hint" class="saved-pass-hint hidden" data-i18n="rememberedPassReady">Saved DPAPI password loaded — click Sign In or edit below</div>
+          </div>
 
-        <button id="login-btn" type="submit" class="btn-primary full-width" data-i18n="signIn">
-          Sign In
-        </button>
-      </form>
-      <div class="login-version-footer">
-        <span id="login-version-pill" class="version-pill">v—</span>
-        <button id="login-update-slot" type="button" class="login-update-pill hidden"></button>
+          <div id="sms-field" class="field hidden">
+            <div class="sms-label-row">
+              <label for="smsCode" data-i18n="smsLabel" style="margin-bottom:0;">SMS Verification Code</label>
+              <button id="cancel-sms-btn" type="button" class="link-btn" data-i18n="cancelSmsBtn">Cancel / Different student</button>
+            </div>
+            <input id="smsCode" type="text" inputmode="numeric" data-i18n-placeholder="smsPlaceholder" placeholder="Enter SMS code" />
+          </div>
+
+          <label class="checkbox-row">
+            <input id="remember" type="checkbox" checked />
+            <span data-i18n="rememberMe">Remember account &amp; password on this PC</span>
+          </label>
+
+          <div id="login-error" class="error-banner hidden"></div>
+
+          <button id="login-btn" type="submit" class="btn-primary full-width btn-3d-submit" data-i18n="signIn">
+            Sign In
+          </button>
+        </form>
+        <div class="login-version-footer login-stagger">
+          <div class="footer-pills-left">
+            <span id="login-version-pill" class="version-pill">v—</span>
+            <button id="login-license-pill" type="button" class="license-pill">Trial</button>
+          </div>
+          <button id="login-update-slot" type="button" class="login-update-pill hidden"></button>
+        </div>
       </div>
     </div>
   </div>
 
   <!-- MAIN APP VIEW -->
   <div id="app-view" class="app-shell hidden">
-    <aside class="sidebar glass-panel">
+    <aside id="app-sidebar" class="sidebar glass-panel">
       <div class="sidebar-header">
-        <img src="../../assets/icon.png" alt="BSMA App Icon" class="brand-icon-img" />
-        <div>
+        <div class="header-icons-pair">
+          <button id="main-app-icon-btn" type="button" class="sidebar-emblem-wrap active-mode" title="BSMA Academic Tracker">
+            <span class="sidebar-emblem-ring" aria-hidden="true"></span>
+            <img src="../../assets/icon.png" alt="BSMA App Icon" class="brand-icon-img" />
+          </button>
+        </div>
+        <div style="flex:1;min-width:0;">
           <div class="brand-title">BSMA Tracker</div>
           <div id="student-program" class="brand-sub">Loading...</div>
         </div>
+        <button id="sidebar-close-btn" type="button" class="sidebar-collapse-btn" title="Close slide bar" aria-label="Close slide bar">«</button>
       </div>
 
       <nav class="nav">
+        <div class="nav-group-label">Academics</div>
         <button class="nav-item active" data-tab="overview">
           <span class="nav-icon">◈</span>
           <span data-i18n="navOverview">Overview</span>
@@ -102,9 +212,24 @@
           <span class="nav-icon">★</span>
           <span data-i18n="navMarks">Marks by Syllabus</span>
         </button>
-        <button class="nav-item" data-tab="analytics">
-          <span class="nav-icon">📊</span>
-          <span data-i18n="navAnalytics">Charts &amp; Analytics</span>
+        <button class="nav-item" data-tab="goals">
+          <span class="nav-icon">🎯</span>
+          <span data-i18n="navGoals">Grade Goals</span>
+        </button>
+        <button class="nav-item" data-tab="attendance">
+          <span class="nav-icon">⏳</span>
+          <span data-i18n="navAttendance">Attendance</span>
+        </button>
+
+        <div class="nav-group-label">Study &amp; Exams</div>
+        <button class="nav-item" data-tab="schedule">
+          <span class="nav-icon">📅</span>
+          <span data-i18n="navSchedule">Timetable &amp; Zoom</span>
+        </button>
+        <button class="nav-item" data-tab="lms">
+          <span class="nav-icon">📚</span>
+          <span data-i18n="navLms">LMS Hub</span>
+          <span id="nav-badge-lms" class="nav-badge hidden">0</span>
         </button>
         <button class="nav-item" data-tab="study">
           <span class="nav-icon">📖</span>
@@ -114,21 +239,34 @@
           <span class="nav-icon">⚡</span>
           <span data-i18n="navTests">Incoming Tests</span>
         </button>
-        <button class="nav-item" data-tab="attendance">
-          <span class="nav-icon">⏳</span>
-          <span data-i18n="navAttendance">Attendance</span>
-        </button>
-        <button class="nav-item" data-tab="goals">
-          <span class="nav-icon">🎯</span>
-          <span data-i18n="navGoals">Grade Goals</span>
+        <button class="nav-item" data-tab="exams">
+          <span class="nav-icon">🗓</span>
+          <span data-i18n="navExams">Final Exams</span>
         </button>
         <button class="nav-item" data-tab="program">
           <span class="nav-icon">🎓</span>
           <span data-i18n="navProgram">Curriculum (8 Sem)</span>
         </button>
-        <button class="nav-item" data-tab="exams">
-          <span class="nav-icon">🗓</span>
-          <span data-i18n="navExams">Final Exams</span>
+
+        <div class="nav-group-label" data-i18n="navGroupPortal">Portal &amp; Services</div>
+        <button class="nav-item" data-tab="inbox">
+          <span class="nav-icon">🔔</span>
+          <span data-i18n="navInbox">Inbox &amp; Calendar</span>
+          <span id="nav-badge-inbox" class="nav-badge hidden">0</span>
+        </button>
+        <button class="nav-item" data-tab="services">
+          <span class="nav-icon">💳</span>
+          <span data-i18n="navServices">Finances &amp; Docs</span>
+        </button>
+        <button class="nav-item" data-tab="library">
+          <span class="nav-icon">🏛</span>
+          <span data-i18n="navLibrary">BSMA Library</span>
+        </button>
+
+        <div class="nav-group-label">Insights &amp; Studio</div>
+        <button class="nav-item" data-tab="analytics">
+          <span class="nav-icon">📊</span>
+          <span data-i18n="navAnalytics">Charts &amp; Analytics</span>
         </button>
         <button class="nav-item" data-tab="customize">
           <span class="nav-icon">🎨</span>
@@ -153,23 +291,36 @@
           <span id="app-version-label" class="version-pill">v—</span>
           <button id="check-update-btn" type="button" class="btn-ghost btn-xs" data-i18n="checkUpdatesBtn">Check Updates</button>
         </div>
+        <button id="sidebar-license-pill" type="button" class="license-pill full-width">Trial</button>
         <div id="update-status-msg" class="update-status-msg hidden"></div>
       </div>
     </aside>
 
     <main class="main-content">
-      <header class="topbar glass-panel">
-        <div>
-          <h2 id="page-title">Overview</h2>
-          <div id="last-synced" class="muted small">Not synced yet</div>
-        </div>
-        <div class="topbar-actions">
-          <select id="semester-select" class="select-input" title="Select Semester"></select>
-          <label class="auto-sync-toggle">
-            <input id="auto-sync" type="checkbox" checked />
-            <span data-i18n="autoSync">Auto-sync (15m)</span>
-          </label>
-          <button id="sync-btn" class="btn-primary" data-i18n="syncNow">Sync Now</button>
+      <header id="app-topbar" class="topbar glass-panel">
+        <div class="topbar-main-row">
+          <div class="topbar-left">
+            <button id="sidebar-toggle-btn" type="button" class="sidebar-toggle-btn" title="Open or close slide menu" aria-label="Open or close slide menu">
+              <span class="toggle-bars">
+                <span></span>
+                <span></span>
+                <span></span>
+              </span>
+            </button>
+            <div>
+              <h2 id="page-title">Overview</h2>
+              <div id="last-synced" class="muted small">Not synced yet</div>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <select id="semester-select" class="select-input" title="Select Semester"></select>
+            <label class="auto-sync-toggle">
+              <input id="auto-sync" type="checkbox" checked />
+              <span data-i18n="autoSync">Auto-sync (15m)</span>
+            </label>
+            <button id="sync-btn" class="btn-primary" data-i18n="syncNow">Sync Now</button>
+            <button id="tab-minimize-btn" type="button" class="tab-min-btn" title="Close / open tab (− / +)" aria-label="Close or open tab">−</button>
+          </div>
         </div>
       </header>
 
@@ -201,7 +352,9 @@
 
       <!-- TAB 1: OVERVIEW (Focused Executive Summary) -->
       <section id="tab-overview" class="tab-panel active">
+        <div id="overview-portal-alerts" class="portal-alerts-strip hidden"></div>
         <div class="kpi-grid" id="kpi-grid"></div>
+        <div id="overview-today-card" class="card glass-panel hidden" style="margin-bottom:16px;"></div>
         <div class="card glass-panel">
           <div class="card-header">
             <div>
@@ -228,6 +381,7 @@
           <h3 data-i18n="analyticsTitle">Visual Analytics &amp; Diagrams</h3>
           <div class="muted small" data-i18n="analyticsSub">Interactive charts of your current accuracy, point distribution, weekly test workload, and attendance</div>
         </div>
+        <div id="analytics-official-gpa" class="card glass-panel" style="margin-bottom:16px;"></div>
         <div id="analytics-container" class="analytics-grid"></div>
       </section>
 
@@ -310,8 +464,120 @@
 
       <!-- TAB 8: FINAL EXAMS -->
       <section id="tab-exams" class="tab-panel hidden">
+        <div class="card glass-panel" style="margin-bottom:16px;">
+          <div class="card-header wrap-header" style="margin-bottom:0;">
+            <div>
+              <h3 data-i18n="examsTabTitle">Exam Schedule &amp; Slot Selection</h3>
+              <div class="muted small" data-i18n="examsTabSub">View midterm, final, or retake exam schedules and pick or cancel open slots</div>
+            </div>
+            <div id="exams-type-pills" class="sem-pills" style="margin-bottom:0;"></div>
+          </div>
+        </div>
         <div id="exams-banner" class="info-banner"></div>
         <div id="exams-list" class="exams-grid"></div>
+      </section>
+
+      <!-- TAB 10: TIMETABLE & ZOOM -->
+      <section id="tab-schedule" class="tab-panel hidden">
+        <div class="card glass-panel" style="margin-bottom:16px;">
+          <div class="card-header wrap-header" style="margin-bottom:0;">
+            <div>
+              <h3 data-i18n="schedTitle">Weekly Class Timetable &amp; Live Zoom Links</h3>
+              <div class="muted small" data-i18n="schedSub">Day-by-day BSMA lecture &amp; seminar schedule, auditoriums, and online links</div>
+            </div>
+            <div class="inline-controls">
+              <select id="sched-group-select" class="select-input compact hidden"></select>
+              <button id="sched-prev-week" type="button" class="btn-ghost btn-sm" data-i18n="prevWeek">◀ Prev</button>
+              <button id="sched-today-week" type="button" class="btn-ghost btn-sm" data-i18n="thisWeek">This Week</button>
+              <button id="sched-next-week" type="button" class="btn-ghost btn-sm" data-i18n="nextWeek">Next ▶</button>
+              <span id="sched-week-label" class="version-pill">—</span>
+              <button id="sched-refresh-btn" type="button" class="btn-primary compact-btn" data-i18n="refreshBtn">Refresh</button>
+            </div>
+          </div>
+        </div>
+        <div id="schedule-zoom-card" class="card glass-panel" style="margin-bottom:16px;"></div>
+        <div id="schedule-timetable-grid" class="timetable-grid"></div>
+      </section>
+
+      <!-- TAB 11: LMS HUB -->
+      <section id="tab-lms" class="tab-panel hidden">
+        <div class="card glass-panel" style="margin-bottom:16px;">
+          <div class="card-header wrap-header" style="margin-bottom:0;">
+            <div>
+              <h3 data-i18n="lmsTitle">LMS Courses, Assignments &amp; Materials</h3>
+              <div class="muted small" data-i18n="lmsSub">Course announcements, lecturer feedback, deadlines, and 1-click study file downloads</div>
+            </div>
+            <div class="inline-controls">
+              <select id="lms-group-select" class="select-input compact"></select>
+              <button id="lms-refresh-btn" type="button" class="btn-primary compact-btn" data-i18n="refreshBtn">Refresh</button>
+            </div>
+          </div>
+        </div>
+        <div id="lms-courses-grid" class="lms-courses-grid"></div>
+        <div id="lms-detail-panel" class="hidden">
+          <div class="card glass-panel" style="margin-bottom:16px;">
+            <div class="card-header wrap-header" style="margin-bottom:12px;">
+              <div class="inline-controls">
+                <button id="lms-back-btn" type="button" class="btn-ghost btn-sm" data-i18n="lmsBackToCourses">← All Courses</button>
+                <h3 id="lms-detail-title" style="margin:0;">Course</h3>
+              </div>
+              <div id="lms-detail-subtabs" class="subtab-bar"></div>
+            </div>
+            <div id="lms-detail-body"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 12: INBOX & CALENDAR -->
+      <section id="tab-inbox" class="tab-panel hidden">
+        <div class="card glass-panel" style="margin-bottom:16px;">
+          <div class="card-header wrap-header" style="margin-bottom:0;">
+            <div>
+              <h3 data-i18n="inboxTitle">Portal Inbox, Tasks &amp; Academic Calendar</h3>
+              <div class="muted small" data-i18n="inboxSub">Official BSMA notifications, lecturer tasks, mandatory polls, and academy events</div>
+            </div>
+            <div id="inbox-subtabs" class="subtab-bar"></div>
+          </div>
+        </div>
+        <div id="inbox-poll-banner" class="hidden"></div>
+        <div id="inbox-mandatory-banner" class="hidden"></div>
+        <div id="inbox-content"></div>
+      </section>
+
+      <!-- TAB 13: FINANCES, E-DOCUMENTS & APPEALS -->
+      <section id="tab-services" class="tab-panel hidden">
+        <div class="card glass-panel" style="margin-bottom:16px;">
+          <div class="card-header wrap-header" style="margin-bottom:0;">
+            <div>
+              <h3 data-i18n="servicesTitle">Tuition Finances, E-Documents &amp; Appeals</h3>
+              <div class="muted small" data-i18n="servicesSub">Check balance &amp; payments, stipendia/fellowship exams, digital certificates, commands, and grade appeals</div>
+            </div>
+            <div id="services-subtabs" class="subtab-bar"></div>
+          </div>
+        </div>
+        <div id="services-content"></div>
+      </section>
+
+      <!-- TAB 14: BSMA LIBRARY -->
+      <section id="tab-library" class="tab-panel hidden">
+        <div class="card glass-panel" style="margin-bottom:16px;">
+          <div class="card-header wrap-header" style="margin-bottom:12px;">
+            <div>
+              <h3 data-i18n="libTitle">BSMA Library Catalog &amp; Borrowed Books</h3>
+              <div class="muted small" data-i18n="libSub">Search BSMA library holdings, bookmark books, and track checkout return due dates</div>
+            </div>
+            <div id="library-subtabs" class="subtab-bar"></div>
+          </div>
+          <form id="lib-search-form" class="lib-search-bar">
+            <input id="lib-search-title" type="search" class="search-input" data-i18n-placeholder="libSearchTitlePh" placeholder="Search book title..." />
+            <input id="lib-search-author" type="search" class="search-input" data-i18n-placeholder="libSearchAuthorPh" placeholder="Author..." />
+            <select id="lib-filter-lang" class="select-input compact"></select>
+            <select id="lib-filter-type" class="select-input compact"></select>
+            <button id="lib-search-btn" type="submit" class="btn-primary compact-btn" data-i18n="libSearchBtn">Search</button>
+          </form>
+        </div>
+        <div id="library-content"></div>
+        <div id="library-pagination" class="lib-pagination hidden"></div>
       </section>
 
       <!-- TAB 9: CUSTOMIZE & THEME STUDIO -->
@@ -323,6 +589,70 @@
         <div id="customize-studio" class="customize-grid"></div>
       </section>
     </main>
+
+    <!-- SUBTLE SEA WAVE BORDER IN MAIN APP -->
+    <div class="app-sea-border" aria-hidden="true">
+      <div class="app-sea-wave">
+        <svg viewBox="0 0 1440 48" preserveAspectRatio="none">
+          <path d="M0,22 C240,6 480,38 720,22 C960,6 1200,38 1440,22 L1440,48 L0,48 Z" />
+        </svg>
+        <svg viewBox="0 0 1440 48" preserveAspectRatio="none">
+          <path d="M0,22 C240,6 480,38 720,22 C960,6 1200,38 1440,22 L1440,48 L0,48 Z" />
+        </svg>
+      </div>
+      <div class="app-mini-ship">
+        <svg viewBox="0 0 64 26" fill="none">
+          <path d="M6 16 L52 16 L60 11 L56 22 L10 22 Z" fill="rgba(56,189,248,0.45)" />
+          <path d="M26 16 L26 7 L40 7 L43 16 Z" fill="rgba(226,232,240,0.55)" />
+          <circle cx="34" cy="4" r="1.5" fill="#34d399" />
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- LICENSE ACTIVATION MODAL -->
+  <div id="license-modal" class="modal-backdrop hidden">
+    <div class="modal-card license-modal-card glass-panel">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <img src="../../assets/icon.png" alt="License" class="brand-icon-img" style="width:30px;height:30px;" />
+          <div>
+            <h3 id="license-modal-title" data-i18n="licModalTitle">BSMA Tracker License</h3>
+            <span id="license-status-badge" class="badge badge-blue">License Required</span>
+          </div>
+        </div>
+        <button id="license-modal-close" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="license-modal-desc" class="muted" style="font-size:13px;line-height:1.5;margin-bottom:10px;"></p>
+        <div class="license-roles-preview" aria-hidden="true">
+          <span>👑 Owner</span>
+          <span>🎓 Teacher</span>
+          <span>⚓ Student</span>
+        </div>
+        <div class="license-meta-row">
+          <span id="license-device-hint" class="version-pill">Device: WIN-—</span>
+          <span id="license-expiry-info" class="muted small"></span>
+        </div>
+
+        <form id="license-form" style="margin-top:14px;">
+          <div class="field">
+            <div class="license-label-row">
+              <label for="license-key-input" data-i18n="licKeyLabel" style="margin-bottom:0;">License Key</label>
+              <button id="license-paste-btn" type="button" class="btn-ghost btn-xs license-paste-btn" data-i18n="licPasteBtn">📋 Paste</button>
+            </div>
+            <textarea id="license-key-input" rows="3" class="license-key-input" data-i18n-placeholder="licKeyPlaceholder" placeholder="BSMA-OWNL-XXXXXX-..." autocomplete="off" spellcheck="false"></textarea>
+            <div id="license-role-preview" class="license-role-preview hidden"></div>
+          </div>
+          <div id="license-error" class="error-banner hidden" style="margin-bottom:12px;"></div>
+          <div class="license-actions-row">
+            <button id="license-activate-btn" type="submit" class="btn-primary" data-i18n="licActivateBtn">Activate License</button>
+            <button id="license-signout-btn" type="button" class="btn-ghost hidden" data-i18n="signOut">Sign Out</button>
+            <button id="license-clear-btn" type="button" class="btn-ghost btn-danger-ghost hidden" data-i18n="licRemoveKeyBtn">Switch / Clear Key</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 
   <!-- SUBJECT DETAIL MODAL -->
@@ -357,7 +687,41 @@
     </div>
   </div>
 
+  <!-- CONFETTI CELEBRATION OVERLAY & LICENSE WELCOME GREETING MODAL -->
+  <canvas id="confetti-canvas" class="confetti-canvas hidden" aria-hidden="true"></canvas>
+  <div id="license-welcome-modal" class="modal-backdrop hidden">
+    <div id="welcome-celebration-card" class="modal-card welcome-celebration-card glass-panel">
+      <div class="welcome-emblem-stage">
+        <div class="welcome-ring ring-1"></div>
+        <div class="welcome-ring ring-2"></div>
+        <div id="welcome-role-icon" class="welcome-role-icon">⚓</div>
+      </div>
+      <div id="welcome-role-badge" class="welcome-role-badge">BSMA LICENSE ACTIVATED</div>
+      <h2 id="welcome-headline" class="welcome-headline">Welcome Aboard!</h2>
+      <p id="welcome-subtext" class="welcome-subtext">Your BSMA Student Tracker license is verified and unlocked.</p>
+      <div class="welcome-details-grid">
+        <div class="welcome-detail-tile">
+          <div class="welcome-tile-label" data-i18n="licWelcomePlanLabel">Plan</div>
+          <div id="welcome-plan-val" class="welcome-tile-val">Lifetime</div>
+        </div>
+        <div class="welcome-detail-tile">
+          <div class="welcome-tile-label" data-i18n="licWelcomeSerialLabel">Key Serial</div>
+          <div id="welcome-serial-val" class="welcome-tile-val">—</div>
+        </div>
+        <div class="welcome-detail-tile">
+          <div class="welcome-tile-label" data-i18n="licDeviceLabel">Device ID</div>
+          <div id="welcome-device-val" class="welcome-tile-val">WIN-—</div>
+        </div>
+      </div>
+      <div class="welcome-actions">
+        <button id="welcome-replay-confetti-btn" type="button" class="btn-ghost" data-i18n="licWelcomeReplayBtn">🎉 Replay Confetti</button>
+        <button id="welcome-enter-btn" type="button" class="btn-primary welcome-enter-btn" data-i18n="licWelcomeEnterBtn">⚓ Enter BSMA Tracker</button>
+      </div>
+    </div>
+  </div>
+
   <script src="i18n.js"></script>
   <script src="app.js"></script>
+  <script src="portalModules.js"></script>
 </body>
 </html>

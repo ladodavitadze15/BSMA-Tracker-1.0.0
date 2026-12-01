@@ -119,7 +119,7 @@ function parseWeeklyPlanAndLiterature(rawText) {
   let cursor = tableStartIdx;
   for (const w of ROMAN_WEEKS) {
     const pattern = w.aliases.join('|');
-    const exactOrPrefix = new RegExp(`^(?:${pattern})(?:\\s+(.*))?$`);
+    const exactOrPrefix = new RegExp(`^(?:${pattern})(?:[.\\s)\\-–]+(.*))?$`);
     let found = -1;
     for (let i = cursor; i < weekSearchEnd; i++) {
       const m = lines[i].match(exactOrPrefix);

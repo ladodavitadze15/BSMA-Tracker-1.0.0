@@ -142,6 +142,24 @@ const defaultTheme = {
   particlesEnabled: true,
 };
 
+function debounce(fn, waitMs = 150) {
+  let timer = null;
+  const wrapped = (...args) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn(...args);
+    }, waitMs);
+  };
+  wrapped.cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return wrapped;
+}
+
 function loadSavedTheme() {
   try {
     const raw = localStorage.getItem('bsma_theme');
@@ -160,14 +178,14 @@ const state = {
   sessionEpoch: 0,
   data: null,
   analyzedCache: new Map(),
-  dirtyTabs: new Set(['overview', 'marks', 'analytics', 'study', 'tests', 'attendance', 'goals', 'program', 'exams', 'customize']),
+  dirtyTabs: new Set(['overview', 'marks', 'analytics', 'study', 'tests', 'attendance', 'goals', 'program', 'exams', 'customize', 'schedule', 'lms', 'inbox', 'services', 'library']),
   previousScores: {},
   selectedSemester: null,
   programSemester: 'ALL',
   programSearch: '',
   testsFilter: 'UPCOMING',
   selectedWeek: 'AUTO',
-  detectedWeek: 6,
+  detectedWeek: 7,
   syllabusesByBookId: {},
   scanningSyllabuses: false,
   activeTab: 'overview',
@@ -178,19 +196,55 @@ const state = {
   updateDismissed: false,
   updateDownloading: false,
   updateProgressPct: 0,
+  licenseStatus: null,
+  portalCache: {},
+  prevUnreadCounts: null,
+  examType: 3,
 };
 
 // DOM refs
 const loginView = document.getElementById('login-view');
 const appView = document.getElementById('app-view');
+const loginCard3d = document.getElementById('login-card-3d');
 const loginForm = document.getElementById('login-form');
 const loginBtn = document.getElementById('login-btn');
 const loginError = document.getElementById('login-error');
 const loginStatus = document.getElementById('login-status');
 const savedAccountsSection = document.getElementById('saved-accounts-section');
 const savedAccountsList = document.getElementById('saved-accounts-list');
+const usernameInput = document.getElementById('username');
 const passwordInput = document.getElementById('password');
+const savedPassHint = document.getElementById('saved-pass-hint');
 const togglePasswordBtn = document.getElementById('toggle-password-btn');
+const loginLicensePill = document.getElementById('login-license-pill');
+const sidebarLicensePill = document.getElementById('sidebar-license-pill');
+const licenseModal = document.getElementById('license-modal');
+const licenseModalTitle = document.getElementById('license-modal-title');
+const licenseStatusBadge = document.getElementById('license-status-badge');
+const licenseModalClose = document.getElementById('license-modal-close');
+const licenseModalDesc = document.getElementById('license-modal-desc');
+const licenseDeviceHint = document.getElementById('license-device-hint');
+const licenseExpiryInfo = document.getElementById('license-expiry-info');
+const licenseForm = document.getElementById('license-form');
+const licenseKeyInput = document.getElementById('license-key-input');
+const licensePasteBtn = document.getElementById('license-paste-btn');
+const licenseRolePreview = document.getElementById('license-role-preview');
+const licenseError = document.getElementById('license-error');
+const licenseActivateBtn = document.getElementById('license-activate-btn');
+const licenseSignoutBtn = document.getElementById('license-signout-btn');
+const licenseClearBtn = document.getElementById('license-clear-btn');
+const licenseWelcomeModal = document.getElementById('license-welcome-modal');
+const welcomeCelebrationCard = document.getElementById('welcome-celebration-card');
+const welcomeRoleIcon = document.getElementById('welcome-role-icon');
+const welcomeRoleBadge = document.getElementById('welcome-role-badge');
+const welcomeHeadline = document.getElementById('welcome-headline');
+const welcomeSubtext = document.getElementById('welcome-subtext');
+const welcomePlanVal = document.getElementById('welcome-plan-val');
+const welcomeSerialVal = document.getElementById('welcome-serial-val');
+const welcomeDeviceVal = document.getElementById('welcome-device-val');
+const welcomeReplayConfettiBtn = document.getElementById('welcome-replay-confetti-btn');
+const welcomeEnterBtn = document.getElementById('welcome-enter-btn');
+const confettiCanvas = document.getElementById('confetti-canvas');
 const smsField = document.getElementById('sms-field');
 const cancelSmsBtn = document.getElementById('cancel-sms-btn');
 const syncBtn = document.getElementById('sync-btn');
@@ -242,11 +296,24 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+let toastTimer = null;
 function showToast(msg) {
   toastBanner.textContent = msg;
   toastBanner.classList.remove('hidden');
-  setTimeout(() => toastBanner.classList.add('hidden'), 4500);
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastTimer = null;
+    toastBanner.classList.add('hidden');
+  }, 4000);
 }
+
+const saveThemeDebounced = debounce((th) => {
+  try {
+    localStorage.setItem('bsma_theme', JSON.stringify(th));
+  } catch {
+    // Ignore quota errors if huge wallpaper
+  }
+}, 250);
 
 function applyTheme() {
   const th = state.theme;
@@ -284,11 +351,7 @@ function applyTheme() {
     window.__bsmaUpdateVfx();
   }
 
-  try {
-    localStorage.setItem('bsma_theme', JSON.stringify(th));
-  } catch {
-    // Ignore quota errors if huge wallpaper
-  }
+  saveThemeDebounced(th);
 }
 
 function getComponentDisplayName(comp) {
@@ -302,10 +365,30 @@ function getComponentDisplayName(comp) {
   return comp?.altName || kaName || 'Component';
 }
 
+const ROMAN_WEEK_PAIRS = [
+  ['XV', 15], ['XIV', 14], ['XIII', 13], ['XII', 12], ['XI', 11],
+  ['X', 10], ['IX', 9], ['VIII', 8], ['VII', 7], ['VI', 6],
+  ['V', 5], ['IV', 4], ['III', 3], ['II', 2], ['I', 1],
+];
+
 function parseWeekNumber(str) {
   if (!str) return null;
-  const m = String(str).match(/(\d{1,2})\s*კვირ/i) || String(str).match(/week\s*(\d{1,2})/i);
-  return m ? Number(m[1]) : null;
+  const s = String(str).trim();
+  const arabic =
+    s.match(/(?:მე-?\s*)?(\d{1,2})\s*კვირ/i) ||
+    s.match(/კვირ[ა-ჰ]*\s*(?:№|#)?\s*(\d{1,2})\b/i) ||
+    s.match(/კვ\.?\s*(\d{1,2})\b/i) ||
+    s.match(/\b(?:week|wk)\s*(?:#|no\.?)?\s*(\d{1,2})\b/i);
+  if (arabic) {
+    const n = Number(arabic[1]);
+    if (n >= 1 && n <= 15) return n;
+  }
+  for (const [rom, num] of ROMAN_WEEK_PAIRS) {
+    const romRe = new RegExp(`(?:^|\\b)${rom}(?:\\s*[-.)]*\\s*(?:კვირ|week)|\\s+კვ\\.?)`, 'i');
+    const romAfter = new RegExp(`(?:კვირ[ა-ჰ]*|week)\\s*${rom}(?:\\b|$)`, 'i');
+    if (romRe.test(s) || romAfter.test(s)) return num;
+  }
+  return null;
 }
 
 /**
@@ -332,14 +415,90 @@ function splitComponentBySyllabus(comp) {
   const totalMax = Number(comp?.data?.maxScore || comp?.data?.weight || 0);
   const compCode = comp?.data?.component?.code || '';
 
-  const entryByKey = new Map();
-  gradeEntries.forEach((it, idx) => {
-    if (it.key !== undefined && it.key !== null && it.key !== '') {
+  const usedEntryIndices = new Set();
+  const matchedEntries = new Array(subDefs.length).fill(null);
+
+  const hasDefKeys = subDefs.some((d) => d && (d.id !== undefined && d.id !== null || d.key !== undefined && d.key !== null));
+  const numericKeys = gradeEntries
+    .map((it) => (it && it.key !== undefined && it.key !== null && it.key !== '' ? Number(it.key) : NaN))
+    .filter((n) => Number.isFinite(n));
+  const usesOneBasedIndexKeys =
+    !hasDefKeys &&
+    subDefs.length > 1 &&
+    numericKeys.length > 0 &&
+    numericKeys.includes(subDefs.length) &&
+    numericKeys.every((n) => Number.isInteger(n) && n >= 1 && n <= subDefs.length) &&
+    !numericKeys.includes(0);
+
+  // Pass 1: Exact key/ID/week/name match (never steals another task's grade by array position)
+  subDefs.forEach((def, idx) => {
+    if (!def) return;
+    const defWeek = Number.isFinite(Number(def.week)) ? Number(def.week) : parseWeekNumber(def.name);
+    const defNameNorm = String(def.name || '').trim().toLowerCase();
+
+    for (let eIdx = 0; eIdx < gradeEntries.length; eIdx++) {
+      if (usedEntryIndices.has(eIdx)) continue;
+      const it = gradeEntries[eIdx];
+      if (!it) continue;
+
+      const idMatch =
+        (def.id !== undefined && def.id !== null && (
+          String(it.itemId) === String(def.id) ||
+          String(it.componentItemId) === String(def.id) ||
+          String(it.id) === String(def.id) ||
+          String(it.key) === String(def.id)
+        )) ||
+        (def.key !== undefined && def.key !== null && it.key !== undefined && it.key !== null && String(it.key) === String(def.key));
+
+      const itWeek = Number.isFinite(Number(it.week)) ? Number(it.week) : parseWeekNumber(it.name || it.label);
+      const weekMatch = Boolean(defWeek && itWeek && defWeek === itWeek);
+      const itNameNorm = String(it.name || it.label || '').trim().toLowerCase();
+      const nameMatch = Boolean(defNameNorm && itNameNorm && defNameNorm === itNameNorm);
+
+      if (idMatch || weekMatch || nameMatch) {
+        matchedEntries[idx] = it;
+        usedEntryIndices.add(eIdx);
+        break;
+      }
+    }
+  });
+
+  // Pass 2: Explicit index key match (0-based by default, or 1-based if detected)
+  subDefs.forEach((def, idx) => {
+    if (matchedEntries[idx]) return;
+    for (let eIdx = 0; eIdx < gradeEntries.length; eIdx++) {
+      if (usedEntryIndices.has(eIdx)) continue;
+      const it = gradeEntries[eIdx];
+      if (!it || it.key === undefined || it.key === null || it.key === '') continue;
       const numKey = Number(it.key);
-      if (Number.isFinite(numKey)) entryByKey.set(numKey, it);
-      entryByKey.set(String(it.key), it);
-    } else {
-      entryByKey.set(idx, it);
+      if (!Number.isFinite(numKey)) continue;
+      const targetIdx = usesOneBasedIndexKeys ? numKey - 1 : numKey;
+      if (targetIdx === idx) {
+        matchedEntries[idx] = it;
+        usedEntryIndices.add(eIdx);
+        break;
+      }
+    }
+  });
+
+  // Pass 3: Strictly keyless entries at matching index (or sole sub-item + sole entry)
+  subDefs.forEach((def, idx) => {
+    if (matchedEntries[idx]) return;
+    if (subDefs.length === 1 && gradeEntries.length === 1 && !usedEntryIndices.has(0)) {
+      matchedEntries[idx] = gradeEntries[0];
+      usedEntryIndices.add(0);
+      return;
+    }
+    const candidate = gradeEntries[idx];
+    if (
+      candidate &&
+      !usedEntryIndices.has(idx) &&
+      (candidate.key === undefined || candidate.key === null || candidate.key === '') &&
+      !candidate.itemId &&
+      !candidate.componentItemId
+    ) {
+      matchedEntries[idx] = candidate;
+      usedEntryIndices.add(idx);
     }
   });
 
@@ -348,12 +507,10 @@ function splitComponentBySyllabus(comp) {
   if (subDefs.length > 0) {
     subDefs.forEach((def, idx) => {
       const maxVal = Number(def.maxValue ?? def.weight ?? totalMax ?? 0);
-      const weekNum = parseWeekNumber(def.name);
-      const entry =
-        (def.key !== undefined && def.key !== null ? entryByKey.get(String(def.key)) : undefined) ||
-        (def.id !== undefined && def.id !== null ? entryByKey.get(String(def.id)) : undefined) ||
-        entryByKey.get(idx) ||
-        gradeEntries[idx];
+      const weekNum = Number.isFinite(Number(def.week)) && Number(def.week) >= 1 && Number(def.week) <= 15
+        ? Number(def.week)
+        : parseWeekNumber(def.name);
+      const entry = matchedEntries[idx] || undefined;
       let hasGrade = entry !== undefined && entry.value !== '' && entry.value !== null && entry.value !== undefined && Number.isFinite(Number(entry.value));
       let scoreVal = hasGrade ? Number(entry.value) : null;
 
@@ -533,6 +690,7 @@ function toggleLanguage() {
   applyTranslations();
   renderSavedAccounts();
   renderUpdateUI();
+  renderLicenseUI();
   if (state.data) {
     renderAll();
   }
@@ -559,9 +717,71 @@ function getGradeBadgeClass(result) {
   return 'badge-red';
 }
 
-function computeDetectedWeek(books) {
+const WEEK_ANCHOR_KEY = 'bsma_week_anchor_v1';
+const DEFAULT_SEMESTER_MONDAY_ISO = '2026-10-05'; // Mon Oct 5, 2026 => Mon Nov 16, 2026 is Week 7
+
+function getMondayStartMs(dateObj = new Date()) {
+  const d = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+  const day = d.getDay(); // 0=Sun..6=Sat
+  const diffToMon = (day + 6) % 7;
+  d.setDate(d.getDate() - diffToMon);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function parseLocalMondayMs(isoStr) {
+  const [y, m, d] = String(isoStr || '').split('-').map(Number);
+  if (!y || !m || !d) return getMondayStartMs(new Date(2026, 9, 5));
+  return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+}
+
+function loadWeekAnchor() {
+  try {
+    const raw = localStorage.getItem(WEEK_ANCHOR_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Number.isFinite(parsed?.startMondayMs)) {
+        return { startMondayMs: parsed.startMondayMs, manual: Boolean(parsed.manual) };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { startMondayMs: parseLocalMondayMs(DEFAULT_SEMESTER_MONDAY_ISO), manual: false };
+}
+
+function computeCalendarWeek(anchor = loadWeekAnchor()) {
+  const currentMonMs = getMondayStartMs(new Date());
+  const diffWeeks = Math.floor((currentMonMs - anchor.startMondayMs) / (7 * 24 * 60 * 60 * 1000));
+  return Math.min(15, Math.max(1, diffWeeks + 1));
+}
+
+function setManualWeek(targetWeek) {
+  const w = Math.min(15, Math.max(1, Number(targetWeek) || 1));
+  const currentMonMs = getMondayStartMs(new Date());
+  const startMondayMs = currentMonMs - (w - 1) * 7 * 24 * 60 * 60 * 1000;
+  localStorage.setItem(WEEK_ANCHOR_KEY, JSON.stringify({ startMondayMs, manual: true }));
+  state.detectedWeek = w;
+  populateWeekSelectors();
+  markTabsDirty(['overview', 'study', 'tests', 'goals']);
+  renderActiveTab();
+}
+
+function resetWeekAnchor() {
+  localStorage.removeItem(WEEK_ANCHOR_KEY);
+  const books = getCurrentSemesterBooks();
+  const { week } = computeDetectedWeek(books);
+  state.detectedWeek = week;
+  populateWeekSelectors();
+  markTabsDirty(['overview', 'study', 'tests', 'goals']);
+  renderActiveTab();
+}
+
+function computeDetectedWeek(books = []) {
   let heldSum = 0;
   let plannedSum = 0;
+  let maxGradedWeek = 1;
+
   for (const book of books) {
     for (const k of book?.attendance?.kinds || []) {
       if (k.planned > 0) {
@@ -569,10 +789,27 @@ function computeDetectedWeek(books) {
         plannedSum += Number(k.planned || 0);
       }
     }
+    const an = analyzeSubjectMarks(book);
+    for (const task of an.allSubTasks || []) {
+      if (task.graded && task.weekNum && task.weekNum > maxGradedWeek) {
+        maxGradedWeek = task.weekNum;
+      }
+    }
   }
+
   const pct = plannedSum > 0 ? Math.round((heldSum / plannedSum) * 100) : 0;
-  const week = plannedSum > 0 ? Math.min(15, Math.max(1, Math.round((heldSum / plannedSum) * 15))) : 1;
-  return { week, pct };
+  // Use ceiling so any progress past week N immediately registers week N+1 instead of rounding down
+  const attendanceCeilWeek = plannedSum > 0
+    ? Math.min(15, Math.max(1, Math.ceil((heldSum / plannedSum) * 15)))
+    : 1;
+
+  const anchor = loadWeekAnchor();
+  const calendarWeek = computeCalendarWeek(anchor);
+  const week = anchor.manual
+    ? calendarWeek
+    : Math.min(15, Math.max(calendarWeek, attendanceCeilWeek, maxGradedWeek));
+
+  return { week, pct, isManual: anchor.manual };
 }
 
 function getActiveCheckWeek() {
@@ -678,9 +915,9 @@ function renderOverview() {
 
   const overallAccuracy = totalGradedMax > 0 ? Math.round((totalEarned / totalGradedMax) * 100) : 0;
   const avgScore = books.length
-    ? (books.reduce((sum, b) => sum + Number(b.score || 0), 0) / books.length).toFixed(1)
+    ? (books.reduce((sum, b) => sum + getEffectiveBookScore(b, analyzedByBook.get(b.id)), 0) / books.length).toFixed(1)
     : '0.0';
-  const { week: approxWeek, pct: weekPct } = computeDetectedWeek(books.length ? books : getCurrentSemesterBooks());
+  const { week: approxWeek, pct: weekPct, isManual: weekManual } = computeDetectedWeek(books.length ? books : getCurrentSemesterBooks());
 
   document.getElementById('kpi-grid').innerHTML = `
     <div class="kpi-card">
@@ -696,7 +933,12 @@ function renderOverview() {
     <div class="kpi-card">
       <div class="kpi-label">${escapeHtml(t('kpiCurrentWeek'))}</div>
       <div class="kpi-value">${escapeHtml(t('kpiWeekNumber', { w: approxWeek }))}</div>
-      <div class="kpi-sub">${escapeHtml(t('kpiClassesHeld', { p: weekPct }))}</div>
+      <div class="kpi-sub">${escapeHtml(t('kpiClassesHeld', { p: weekPct }))} • ${escapeHtml(weekManual ? t('weekManualNote') : t('weekCalibratedNote'))}</div>
+      <div class="week-adjust-row">
+        <button id="week-dec-btn" type="button" class="week-adj-btn" title="-1 week">−</button>
+        <button id="week-inc-btn" type="button" class="week-adj-btn" title="+1 week">+</button>
+        ${weekManual ? `<button id="week-auto-btn" type="button" class="week-adj-btn">${escapeHtml(t('weekAutoBtn'))}</button>` : ''}
+      </div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">${escapeHtml(t('kpiAttendanceMargin'))}</div>
@@ -704,6 +946,10 @@ function renderOverview() {
       <div class="kpi-sub">${escapeHtml(atRiskCount === 0 ? t('kpiAllOnTrack') : t('kpiWarnings', { n: atRiskCount }))}</div>
     </div>
   `;
+
+  document.getElementById('week-dec-btn')?.addEventListener('click', () => setManualWeek(approxWeek - 1));
+  document.getElementById('week-inc-btn')?.addEventListener('click', () => setManualWeek(approxWeek + 1));
+  document.getElementById('week-auto-btn')?.addEventListener('click', resetWeekAnchor);
 
   const grid = document.getElementById('overview-subjects-grid');
   if (books.length === 0) {
@@ -759,6 +1005,8 @@ function renderOverview() {
   grid.querySelectorAll('[data-book-id]').forEach((el) => {
     el.addEventListener('click', () => openSubjectModal(Number(el.dataset.bookId)));
   });
+
+  window.bsmaPortalModules?.renderOverviewExtras?.();
 }
 
 // ============================================================================
@@ -766,12 +1014,13 @@ function renderOverview() {
 // ============================================================================
 function renderComponentBoxHtml(compSplit) {
   const pillsHtml = compSplit.subItems.map((sub) => {
+    const tip = sub.rawName && sub.rawName !== sub.label ? `${sub.rawName} (${sub.label})` : sub.label;
     if (sub.graded) {
       const isFull = sub.score >= sub.maxValue && sub.maxValue > 0;
       const isZero = sub.score === 0;
       const cls = isFull ? 'graded-full' : isZero ? 'graded-zero' : 'graded-partial';
       return `
-        <div class="subitem-pill ${cls}">
+        <div class="subitem-pill ${cls}" title="${escapeHtml(tip)}">
           <span>${escapeHtml(sub.label)}:</span>
           <strong>${sub.score} / ${sub.maxValue}</strong>
           ${isFull ? `<span>★</span>` : ''}
@@ -779,7 +1028,7 @@ function renderComponentBoxHtml(compSplit) {
       `;
     }
     return `
-      <div class="subitem-pill upcoming">
+      <div class="subitem-pill upcoming" title="${escapeHtml(tip)}">
         <span>${escapeHtml(sub.label)}:</span>
         <span>— / ${sub.maxValue}</span>
       </div>
@@ -892,6 +1141,7 @@ function buildSvgDonut(segments, totalLabel, subLabel) {
 }
 
 function renderAnalytics() {
+  window.bsmaPortalModules?.renderOfficialGpaSection?.();
   const container = document.getElementById('analytics-container');
   const currentBooks = getCurrentSemesterBooks();
   if (!currentBooks.length) {
@@ -1792,6 +2042,10 @@ function renderProgram() {
 // TAB 8: EXAMS
 // ============================================================================
 function renderExams() {
+  if (window.bsmaPortalModules?.renderInteractiveExams) {
+    window.bsmaPortalModules.renderInteractiveExams();
+    return;
+  }
   const exams = state.data?.exams || { selectionOpen: false, subjects: [], slotsByListId: {} };
   const banner = document.getElementById('exams-banner');
   const listEl = document.getElementById('exams-list');
@@ -2156,7 +2410,10 @@ async function openSubjectModal(bookId) {
     <div class="syllabus-components-grid">
       ${allSplits.map(renderComponentBoxHtml).join('')}
     </div>
+    <div id="modal-lecturer-comments" class="lecturer-comments-section"></div>
   `;
+
+  window.bsmaPortalModules?.loadSubjectComments?.(book, epoch);
 }
 
 async function scanCurrentSemesterSyllabuses() {
@@ -2177,6 +2434,11 @@ async function scanCurrentSemesterSyllabuses() {
     renderActiveTab();
   } catch (err) {
     if (epoch !== state.sessionEpoch) return;
+    if (err.message.includes('free trial has ended') || err.message.includes('LICENSE_REQUIRED')) {
+      await refreshLicenseUI();
+      openLicenseModal({ locked: true });
+      return;
+    }
     if (err.message.includes('Session expired') || err.message.includes('Not authenticated')) {
       resetSessionUiState();
       showLogin({ errorMessage: t('sessionExpiredMsg') });
@@ -2204,6 +2466,11 @@ const TAB_RENDERERS = {
   program: renderProgram,
   exams: renderExams,
   customize: renderCustomize,
+  schedule: () => window.bsmaPortalModules?.renderSchedule?.(),
+  lms: () => window.bsmaPortalModules?.renderLms?.(),
+  inbox: () => window.bsmaPortalModules?.renderInbox?.(),
+  services: () => window.bsmaPortalModules?.renderServices?.(),
+  library: () => window.bsmaPortalModules?.renderLibrary?.(),
 };
 
 function markTabsDirty(tabs) {
@@ -2273,7 +2540,9 @@ async function syncPortal() {
       renderSavedAccounts();
     }
     state.analyzedCache.clear();
+    state.portalCache = {};
     checkForScoreChanges(data);
+    window.bsmaPortalModules?.checkUnreadDeltaNotifications?.(data);
     renderAll();
 
     const currentIds = getCurrentSemesterBooks().map((b) => b.catalogBookId).filter(Boolean);
@@ -2283,6 +2552,11 @@ async function syncPortal() {
     }
   } catch (err) {
     if (epoch !== state.sessionEpoch) return;
+    if (err.message.includes('free trial has ended') || err.message.includes('LICENSE_REQUIRED')) {
+      await refreshLicenseUI();
+      openLicenseModal({ locked: true });
+      return;
+    }
     if (err.message.includes('Session expired') || err.message.includes('Not authenticated')) {
       resetSessionUiState();
       showLogin({ errorMessage: t('sessionExpiredMsg') });
@@ -2336,6 +2610,13 @@ function resetSessionUiState() {
   state.scanningSyllabuses = false;
   state.activeSyllabusBook = null;
   state.activeTab = 'overview';
+  state.portalCache = {};
+  state.prevUnreadCounts = null;
+  state.examType = 3;
+
+  ['nav-badge-inbox', 'nav-badge-lms', 'overview-portal-alerts', 'overview-today-card'].forEach((id) => {
+    document.getElementById(id)?.classList.add('hidden');
+  });
 
   if (programSearchInput) programSearchInput.value = '';
   document.getElementById('last-synced').textContent = t('notSynced');
@@ -2345,9 +2626,12 @@ function resetSessionUiState() {
   document.getElementById('student-program').textContent = 'BSMA';
 
   const clearIds = [
+    'overview-portal-alerts',
     'kpi-grid',
+    'overview-today-card',
     'overview-subjects-grid',
     'marks-syllabus-container',
+    'analytics-official-gpa',
     'analytics-container',
     'study-materials-grid',
     'incoming-tests-container',
@@ -2357,8 +2641,16 @@ function resetSessionUiState() {
     'goals-grid',
     'program-sem-pills',
     'program-content',
+    'exams-type-pills',
     'exams-banner',
     'exams-list',
+    'schedule-zoom-card',
+    'schedule-timetable-grid',
+    'lms-courses-grid',
+    'lms-detail-body',
+    'inbox-content',
+    'services-content',
+    'library-content',
     'semester-select',
   ];
   for (const id of clearIds) {
@@ -2376,6 +2668,38 @@ function resetSessionUiState() {
   markTabsDirty();
 }
 
+function triggerLoginShake() {
+  if (!loginCard3d) return;
+  loginCard3d.classList.remove('shake-error');
+  void loginCard3d.offsetWidth;
+  loginCard3d.classList.add('shake-error');
+}
+
+async function autofillSavedAccount(username, { focusSubmit = false } = {}) {
+  const clean = String(username || '').trim();
+  if (!clean) return;
+  try {
+    const res = await window.bsma.prefillAccount(clean);
+    if (res?.ok) {
+      if (usernameInput) usernameInput.value = res.username || clean;
+      if (res.hasSavedPassword && res.password) {
+        passwordInput.value = res.password;
+        if (savedPassHint) savedPassHint.classList.remove('hidden');
+      } else {
+        passwordInput.value = '';
+        if (savedPassHint) savedPassHint.classList.add('hidden');
+      }
+      if (focusSubmit && res.hasSavedPassword) {
+        loginBtn.focus();
+      } else {
+        passwordInput.focus();
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function renderSavedAccounts() {
   if (!savedAccountsSection || !savedAccountsList) return;
   const list = state.savedAccounts || [];
@@ -2391,6 +2715,7 @@ function renderSavedAccounts() {
     const subParts = [];
     if (acc.programName) subParts.push(acc.programName);
     subParts.push(`ID: ${acc.studentId || acc.username}`);
+    if (acc.hasSavedPassword) subParts.push('🔐');
     const initials = getNameInitials(acc.fullName, acc.studentId || acc.username);
     return `
       <div class="saved-account-card">
@@ -2402,7 +2727,10 @@ function renderSavedAccounts() {
           </div>
           <span class="saved-account-go">${escapeHtml(t('quickSignIn'))} →</span>
         </button>
-        <button type="button" class="saved-account-remove" data-forget-user="${escapeHtml(acc.username)}" title="${escapeHtml(t('forgetAccountTitle'))}" aria-label="${escapeHtml(t('forgetAccountTitle'))}">&times;</button>
+        <div class="saved-account-actions">
+          <button type="button" class="saved-account-fill" data-fill-user="${escapeHtml(acc.username)}" title="${escapeHtml(t('autofillAccountTitle'))}" aria-label="${escapeHtml(t('autofillAccountTitle'))}">✎</button>
+          <button type="button" class="saved-account-remove" data-forget-user="${escapeHtml(acc.username)}" title="${escapeHtml(t('forgetAccountTitle'))}" aria-label="${escapeHtml(t('forgetAccountTitle'))}">&times;</button>
+        </div>
       </div>
     `;
   }).join('');
@@ -2411,12 +2739,24 @@ function renderSavedAccounts() {
     btn.addEventListener('click', () => handleAccountSwitch(btn.dataset.switchUser));
   });
 
+  savedAccountsList.querySelectorAll('[data-fill-user]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      autofillSavedAccount(btn.dataset.fillUser, { focusSubmit: true });
+    });
+  });
+
   savedAccountsList.querySelectorAll('[data-forget-user]').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const uname = btn.dataset.forgetUser;
       const res = await window.bsma.forgetAccount(uname);
       state.savedAccounts = res?.accounts || [];
+      if (usernameInput && usernameInput.value.trim() === uname) {
+        usernameInput.value = '';
+        passwordInput.value = '';
+        if (savedPassHint) savedPassHint.classList.add('hidden');
+      }
       renderSavedAccounts();
     });
   });
@@ -2440,6 +2780,7 @@ async function handleAccountSwitch(username) {
       }
       passwordInput.value = '';
       passwordInput.type = 'password';
+      if (savedPassHint) savedPassHint.classList.add('hidden');
       document.getElementById('smsCode').value = '';
       smsField.classList.add('hidden');
       showApp();
@@ -2458,10 +2799,12 @@ async function handleAccountSwitch(username) {
       passwordInput.focus();
       loginError.textContent = res.message || t('reauthPasswordMsg', { user: username });
       loginError.classList.remove('hidden');
+      triggerLoginShake();
     }
   } catch (err) {
     loginError.textContent = err.message;
     loginError.classList.remove('hidden');
+    triggerLoginShake();
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
     loginBtn.disabled = false;
@@ -2478,11 +2821,13 @@ async function handleLogout(mode = 'signout') {
     document.getElementById('username').value = '';
     passwordInput.value = '';
     passwordInput.type = 'password';
+    if (savedPassHint) savedPassHint.classList.add('hidden');
     if (togglePasswordBtn) togglePasswordBtn.textContent = '👁';
     document.getElementById('smsCode').value = '';
     smsField.classList.add('hidden');
     showLogin({
       statusMessage: mode === 'switch' ? t('switchedAccountMsg') : t('signedOutMsg'),
+      prefillRecent: mode !== 'switch',
     });
   } finally {
     if (switchAccountBtn) switchAccountBtn.disabled = false;
@@ -2490,16 +2835,23 @@ async function handleLogout(mode = 'signout') {
   }
 }
 
-function showApp() {
+async function showApp() {
   loginView.classList.add('hidden');
   appView.classList.remove('hidden');
   loginError.classList.add('hidden');
   loginStatus.classList.add('hidden');
+
+  const lic = await refreshLicenseUI();
+  if (!lic || !lic.allowed || lic.status !== 'licensed') {
+    openLicenseModal({ locked: true });
+    return;
+  }
+
   setupAutoSync();
   syncPortal();
 }
 
-function showLogin({ statusMessage = '', errorMessage = '' } = {}) {
+function showLogin({ statusMessage = '', errorMessage = '', prefillRecent = true } = {}) {
   if (state.syncTimer) {
     clearInterval(state.syncTimer);
     state.syncTimer = null;
@@ -2507,6 +2859,15 @@ function showLogin({ statusMessage = '', errorMessage = '' } = {}) {
   appView.classList.add('hidden');
   loginView.classList.remove('hidden');
   renderSavedAccounts();
+
+  if (prefillRecent && usernameInput && !usernameInput.value.trim()) {
+    const firstSaved = (state.savedAccounts || []).find((a) => a.hasSavedPassword);
+    if (firstSaved) {
+      autofillSavedAccount(firstSaved.username);
+    } else if (savedPassHint) {
+      savedPassHint.classList.add('hidden');
+    }
+  }
 
   if (statusMessage) {
     loginStatus.textContent = statusMessage;
@@ -2527,19 +2888,57 @@ function showLogin({ statusMessage = '', errorMessage = '' } = {}) {
 document.getElementById('login-lang-btn').addEventListener('click', toggleLanguage);
 document.getElementById('app-lang-btn').addEventListener('click', toggleLanguage);
 
-document.querySelectorAll('.nav-item').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.nav-item').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
+function setTabMinimized(minimized) {
+  appView.classList.toggle('tab-minimized', Boolean(minimized));
+  const btn = document.getElementById('tab-minimize-btn');
+  if (btn) btn.textContent = minimized ? '＋' : '−';
+}
 
-    const tab = btn.dataset.tab;
-    state.activeTab = tab;
-    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
-    document.getElementById(`tab-${tab}`).classList.remove('hidden');
-    const labelSpan = btn.querySelector('[data-i18n]');
-    document.getElementById('page-title').textContent = labelSpan ? labelSpan.textContent.trim() : btn.textContent.trim();
-    renderActiveTab();
+function switchTab(tab) {
+  if (!tab) return;
+  state.activeTab = tab;
+  setTabMinimized(false);
+  document.querySelectorAll('.nav-item').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tab);
   });
+
+  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
+  const targetPanel = document.getElementById(`tab-${tab}`);
+  if (targetPanel) targetPanel.classList.remove('hidden');
+
+  const activeBtn = document.querySelector(`.nav-item[data-tab="${tab}"]`);
+  if (activeBtn) {
+    const labelSpan = activeBtn.querySelector('[data-i18n]');
+    document.getElementById('page-title').textContent = labelSpan ? labelSpan.textContent.trim() : activeBtn.textContent.trim();
+  }
+  renderActiveTab();
+}
+
+document.querySelectorAll('.nav-item').forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+document.getElementById('main-app-icon-btn')?.addEventListener('click', () => {
+  switchTab('overview');
+});
+
+function setSidebarCollapsed(collapsed) {
+  appView.classList.toggle('sidebar-collapsed', Boolean(collapsed));
+  localStorage.setItem('bsma_sidebar_collapsed', collapsed ? '1' : '0');
+}
+
+if (localStorage.getItem('bsma_sidebar_collapsed') === '1') {
+  appView.classList.add('sidebar-collapsed');
+}
+
+document.getElementById('sidebar-toggle-btn')?.addEventListener('click', () => {
+  setSidebarCollapsed(!appView.classList.contains('sidebar-collapsed'));
+});
+document.getElementById('sidebar-close-btn')?.addEventListener('click', () => {
+  setSidebarCollapsed(true);
+});
+document.getElementById('tab-minimize-btn')?.addEventListener('click', () => {
+  setTabMinimized(!appView.classList.contains('tab-minimized'));
 });
 
 semesterSelect.addEventListener('change', () => {
@@ -2568,9 +2967,13 @@ document.querySelectorAll('[data-set-all-goal]').forEach((btn) => {
   });
 });
 
+const debouncedProgramSearch = debounce(() => {
+  renderProgram();
+}, 140);
+
 programSearchInput.addEventListener('input', (e) => {
   state.programSearch = e.target.value;
-  renderProgram();
+  debouncedProgramSearch();
 });
 
 autoSyncCheckbox.addEventListener('change', setupAutoSync);
@@ -2665,6 +3068,7 @@ loginForm.addEventListener('submit', async (e) => {
       }
       passwordInput.value = '';
       passwordInput.type = 'password';
+      if (savedPassHint) savedPassHint.classList.add('hidden');
       if (togglePasswordBtn) togglePasswordBtn.textContent = '👁';
       document.getElementById('smsCode').value = '';
       smsField.classList.add('hidden');
@@ -2677,10 +3081,12 @@ loginForm.addEventListener('submit', async (e) => {
     } else {
       loginError.textContent = res.message || t('loginFailed');
       loginError.classList.remove('hidden');
+      triggerLoginShake();
     }
   } catch (err) {
     loginError.textContent = err.message;
     loginError.classList.remove('hidden');
+    triggerLoginShake();
   } finally {
     loginBtn.disabled = false;
     loginBtn.textContent = t('signIn');
@@ -2725,6 +3131,9 @@ function initBackgroundVfx() {
   let accentRgb = parseColorToRgb(state.theme.primary);
   let rafId = null;
   let lastTime = performance.now();
+  let lastRenderTime = 0;
+  let windowFocused = document.hasFocus();
+  const MIN_FRAME_MS = 32;
 
   let pointerActive = false;
   let pointerX = width * 0.5;
@@ -2734,7 +3143,7 @@ function initBackgroundVfx() {
   let resizeTimer = null;
 
   function createParticles() {
-    const targetCount = Math.min(46, Math.max(22, Math.floor((width * height) / 36000)));
+    const targetCount = Math.min(28, Math.max(16, Math.floor((width * height) / 48000)));
     const next = [];
     for (let i = 0; i < targetCount; i += 1) {
       const angle = Math.random() * Math.PI * 2;
@@ -2766,6 +3175,7 @@ function initBackgroundVfx() {
   function shouldRun() {
     return (
       !document.hidden &&
+      windowFocused &&
       !reducedMotionQuery.matches &&
       Boolean(state.theme.animations) &&
       Boolean(state.theme.particlesEnabled)
@@ -2791,6 +3201,12 @@ function initBackgroundVfx() {
       stopLoop();
       return;
     }
+
+    if (now - lastRenderTime < MIN_FRAME_MS) {
+      rafId = requestAnimationFrame(drawFrame);
+      return;
+    }
+    lastRenderTime = now;
 
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
@@ -2835,11 +3251,13 @@ function initBackgroundVfx() {
         if (dSq < linkDistSq) {
           const dist = Math.sqrt(dSq);
           const lineAlpha = (1 - dist / linkDist) * 0.14;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(c.x, c.y);
-          ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${lineAlpha.toFixed(3)})`;
-          ctx.stroke();
+          if (lineAlpha >= 0.02) {
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(c.x, c.y);
+            ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${lineAlpha.toFixed(3)})`;
+            ctx.stroke();
+          }
         }
       }
 
@@ -2894,6 +3312,14 @@ function initBackgroundVfx() {
 
   window.addEventListener('blur', () => {
     pointerActive = false;
+    windowFocused = false;
+    syncVfxState();
+  });
+
+  window.addEventListener('focus', () => {
+    windowFocused = true;
+    lastTime = performance.now();
+    syncVfxState();
   });
 
   window.addEventListener('resize', () => {
@@ -3077,13 +3503,458 @@ async function startUpdateInstall() {
   }
 }
 
+function initLogin3DTilt() {
+  if (!loginCard3d) return;
+  const resetTilt = () => {
+    loginCard3d.style.transform = '';
+    loginCard3d.style.removeProperty('--tilt-mx');
+    loginCard3d.style.removeProperty('--tilt-my');
+  };
+
+  loginCard3d.addEventListener('pointermove', (e) => {
+    if (!state.theme.animations) {
+      resetTilt();
+      return;
+    }
+    const rect = loginCard3d.getBoundingClientRect();
+    const xPct = (e.clientX - rect.left) / rect.width;
+    const yPct = (e.clientY - rect.top) / rect.height;
+    const rotY = (xPct - 0.5) * 6; // subtle +-3deg 3D depth
+    const rotX = (0.5 - yPct) * 5;
+    loginCard3d.style.transform = `rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg)`;
+    loginCard3d.style.setProperty('--tilt-mx', `${Math.round(xPct * 100)}%`);
+    loginCard3d.style.setProperty('--tilt-my', `${Math.round(yPct * 100)}%`);
+  });
+
+  loginCard3d.addEventListener('pointerleave', resetTilt);
+}
+
+function sanitizeLicenseKeyInput(raw) {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/[^A-Z0-9-]/g, '');
+}
+
+function updateLicenseRolePreview(raw) {
+  if (!licenseRolePreview) return;
+  const clean = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!clean.startsWith('BSMA') || clean.length < 8) {
+    licenseRolePreview.classList.add('hidden');
+    return;
+  }
+  const role3 = clean.slice(4, 7);
+  const plan1 = clean.slice(7, 8);
+  const roles = {
+    OWN: { emoji: '👑', label: 'Owner / Creator' },
+    TCH: { emoji: '🎓', label: 'Teacher / Lecturer' },
+    STU: { emoji: '⚓', label: 'BSMA Student' },
+  };
+  const plans = { L: 'Lifetime', Y: '1-Year', S: 'Semester', M: '30-Day' };
+  const r = roles[role3];
+  const p = plans[plan1];
+  if (!r || !p) {
+    licenseRolePreview.classList.add('hidden');
+    return;
+  }
+  licenseRolePreview.textContent = t('licDetectedRole', { emoji: r.emoji, role: r.label, plan: p });
+  licenseRolePreview.classList.remove('hidden');
+}
+
+function renderLicenseUI() {
+  const lic = state.licenseStatus;
+  if (!lic) return;
+
+  const isLicensed = lic.status === 'licensed';
+  const isUnlicensed = !isLicensed;
+  const pillText = isLicensed
+    ? t('licActivePill', { emoji: lic.roleEmoji || '⚓', role: lic.roleLabel || 'BSMA', plan: lic.planLabel })
+    : t('licRequiredPill');
+
+  [loginLicensePill, sidebarLicensePill].forEach((pill) => {
+    if (!pill) return;
+    pill.textContent = pillText;
+    pill.classList.toggle('is-licensed', isLicensed);
+    pill.classList.toggle('is-expired', isUnlicensed);
+  });
+
+  if (!licenseModal) return;
+  if (licenseStatusBadge) {
+    licenseStatusBadge.textContent = pillText;
+    licenseStatusBadge.className = `badge ${isLicensed ? 'badge-green' : 'badge-red'}`;
+  }
+  if (licenseModalDesc) {
+    licenseModalDesc.textContent = isLicensed
+      ? t('licActiveDesc', { role: lic.roleLabel || 'BSMA', plan: lic.planLabel })
+      : t('licRequiredDesc');
+  }
+  if (licenseDeviceHint) {
+    licenseDeviceHint.textContent = `${t('licDeviceLabel')}: ${lic.deviceHint || '—'}`;
+  }
+  if (licenseExpiryInfo) {
+    if (isLicensed) {
+      licenseExpiryInfo.textContent = lic.expiresAt
+        ? t('licValidUntil', { date: new Date(lic.expiresAt).toLocaleDateString() })
+        : t('licLifetimeAccess');
+    } else {
+      licenseExpiryInfo.textContent = '';
+    }
+  }
+  if (licenseModalClose) {
+    licenseModalClose.classList.toggle('hidden', isUnlicensed);
+  }
+  if (licenseClearBtn) {
+    licenseClearBtn.classList.toggle('hidden', !isLicensed);
+  }
+  if (licenseSignoutBtn) {
+    const inApp = !appView.classList.contains('hidden');
+    licenseSignoutBtn.classList.toggle('hidden', !(isUnlicensed && inApp));
+  }
+}
+
+async function refreshLicenseUI() {
+  try {
+    state.licenseStatus = await window.bsma.getLicenseStatus();
+    renderLicenseUI();
+    return state.licenseStatus;
+  } catch {
+    return null;
+  }
+}
+
+function openLicenseModal({ locked = false } = {}) {
+  if (!licenseModal) return;
+  renderLicenseUI();
+  if (licenseError) licenseError.classList.add('hidden');
+  if (locked) {
+    licenseModal.dataset.locked = '1';
+    if (licenseModalClose) licenseModalClose.classList.add('hidden');
+    if (licenseSignoutBtn && !appView.classList.contains('hidden')) {
+      licenseSignoutBtn.classList.remove('hidden');
+    }
+  } else {
+    delete licenseModal.dataset.locked;
+  }
+  licenseModal.classList.remove('hidden');
+  setTimeout(() => licenseKeyInput?.focus(), 60);
+}
+
+function closeLicenseModal() {
+  if (!licenseModal || licenseModal.dataset.locked === '1') return;
+  licenseModal.classList.add('hidden');
+}
+
+let confettiRafId = null;
+function launchLicenseConfetti(role = 'student') {
+  const canvas = confettiCanvas;
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  if (confettiRafId !== null) {
+    cancelAnimationFrame(confettiRafId);
+    confettiRafId = null;
+  }
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = window.innerWidth || 1280;
+  const h = window.innerHeight || 800;
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  canvas.classList.remove('hidden');
+
+  const palettes = {
+    owner: ['#fbbf24', '#f59e0b', '#fef08a', '#38bdf8', '#34d399', '#f472b6'],
+    teacher: ['#a78bfa', '#8b5cf6', '#38bdf8', '#34d399', '#fbbf24', '#e0e7ff'],
+    student: ['#38bdf8', '#10b981', '#3b82f6', '#2dd4bf', '#fbbf24', '#f43f5e'],
+  };
+  const colors = palettes[role] || palettes.student;
+
+  const pieces = [];
+  const spawnBurst = (cx, cy, count, spreadRad, baseAngle, speedMin, speedMax) => {
+    for (let i = 0; i < count; i += 1) {
+      const ang = baseAngle + (Math.random() - 0.5) * spreadRad;
+      const spd = speedMin + Math.random() * (speedMax - speedMin);
+      pieces.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 2,
+        w: 6 + Math.random() * 7,
+        h: 4 + Math.random() * 5,
+        rot: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 0.24,
+        color: colors[i % colors.length],
+        shape: i % 5 === 0 ? 'circle' : 'rect',
+        alpha: 1,
+        drag: 0.985,
+        gravity: 0.24 + Math.random() * 0.14,
+      });
+    }
+  };
+
+  spawnBurst(w * 0.5, h * 0.42, 75, Math.PI * 1.4, -Math.PI * 0.5, 5, 14);
+  spawnBurst(w * 0.12, h * 0.72, 45, 0.95, -Math.PI * 0.35, 9, 17);
+  spawnBurst(w * 0.88, h * 0.72, 45, 0.95, -Math.PI * 0.65, 9, 17);
+
+  let frame = 0;
+  const maxFrames = 210;
+  const tick = () => {
+    frame += 1;
+    ctx.clearRect(0, 0, w, h);
+
+    let alive = 0;
+    for (let i = 0; i < pieces.length; i += 1) {
+      const p = pieces[i];
+      p.vx *= p.drag;
+      p.vy = p.vy * p.drag + p.gravity;
+      p.x += p.vx;
+      p.y += p.vy;
+      p.rot += p.vRot;
+      if (frame > 130) {
+        p.alpha = Math.max(0, p.alpha - 0.015);
+      }
+      if (p.y < h + 40 && p.alpha > 0.02) {
+        alive += 1;
+        ctx.save();
+        ctx.globalAlpha = p.alpha;
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        if (p.shape === 'circle') {
+          ctx.beginPath();
+          ctx.arc(0, 0, p.w * 0.45, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+        }
+        ctx.restore();
+      }
+    }
+
+    if (alive > 0 && frame < maxFrames) {
+      confettiRafId = requestAnimationFrame(tick);
+    } else {
+      ctx.clearRect(0, 0, w, h);
+      canvas.classList.add('hidden');
+      confettiRafId = null;
+    }
+  };
+  confettiRafId = requestAnimationFrame(tick);
+}
+
+function playCelebrationChime(role = 'student') {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ac = new Ctx();
+    const notes = role === 'owner'
+      ? [523.25, 659.25, 783.99, 1046.5]
+      : [440, 554.37, 659.25, 880];
+    notes.forEach((freq, idx) => {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      const t0 = ac.currentTime + idx * 0.085;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.06, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.36);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.38);
+      if (idx === notes.length - 1) {
+        osc.onended = () => ac.close().catch(() => {});
+      }
+    });
+  } catch {
+    // ignore audio errors
+  }
+}
+
+function openLicenseWelcomeModal(licStatus) {
+  if (!licenseWelcomeModal || !licStatus) return;
+  const role = licStatus.role || 'student';
+  const stu = state.data?.student?.student;
+  const fullName = stu ? `${stu.firstName || stu.name || ''} ${stu.lastName || ''}`.trim() : '';
+  const displayName = fullName || state.username || 'BSMA Member';
+
+  if (welcomeCelebrationCard) {
+    welcomeCelebrationCard.classList.remove('role-owner', 'role-teacher', 'role-student');
+    welcomeCelebrationCard.classList.add(`role-${role}`);
+  }
+  if (welcomeRoleIcon) welcomeRoleIcon.textContent = licStatus.roleEmoji || '⚓';
+  if (welcomeRoleBadge) {
+    welcomeRoleBadge.textContent = `${licStatus.roleEmoji || '⚓'} ${licStatus.roleLabel || 'BSMA'}`.toUpperCase();
+  }
+
+  const titleKey = role === 'owner'
+    ? 'licWelcomeOwnerTitle'
+    : role === 'teacher'
+      ? 'licWelcomeTeacherTitle'
+      : 'licWelcomeStudentTitle';
+  const subKey = role === 'owner'
+    ? 'licWelcomeOwnerSub'
+    : role === 'teacher'
+      ? 'licWelcomeTeacherSub'
+      : 'licWelcomeStudentSub';
+
+  if (welcomeHeadline) welcomeHeadline.textContent = t(titleKey, { name: displayName });
+  if (welcomeSubtext) welcomeSubtext.textContent = t(subKey);
+  if (welcomePlanVal) welcomePlanVal.textContent = licStatus.planLabel || 'Lifetime';
+  if (welcomeSerialVal) welcomeSerialVal.textContent = licStatus.serial || '—';
+  if (welcomeDeviceVal) welcomeDeviceVal.textContent = licStatus.deviceHint || '—';
+
+  licenseWelcomeModal.classList.remove('hidden');
+  launchLicenseConfetti(role);
+  playCelebrationChime(role);
+}
+
 // Boot
 (async function init() {
   applyTheme();
   initBackgroundVfx();
   initCardSpotlight();
+  initLogin3DTilt();
+  state.detectedWeek = computeCalendarWeek();
   applyTranslations();
   await loadAppVersion();
+  await refreshLicenseUI();
+
+  if (usernameInput) {
+    usernameInput.addEventListener('input', () => {
+      if (savedPassHint) savedPassHint.classList.add('hidden');
+    });
+    usernameInput.addEventListener('blur', () => {
+      const val = usernameInput.value.trim();
+      const matched = (state.savedAccounts || []).find((a) => a.username === val && a.hasSavedPassword);
+      if (matched && !passwordInput.value) {
+        autofillSavedAccount(val);
+      }
+    });
+  }
+
+  if (passwordInput) {
+    passwordInput.addEventListener('input', () => {
+      if (savedPassHint) savedPassHint.classList.add('hidden');
+    });
+  }
+
+  if (loginLicensePill) {
+    loginLicensePill.addEventListener('click', () => openLicenseModal());
+  }
+  if (sidebarLicensePill) {
+    sidebarLicensePill.addEventListener('click', () => openLicenseModal());
+  }
+  if (licenseModalClose) {
+    licenseModalClose.addEventListener('click', closeLicenseModal);
+  }
+  if (licenseSignoutBtn) {
+    licenseSignoutBtn.addEventListener('click', () => {
+      delete licenseModal.dataset.locked;
+      closeLicenseModal();
+      handleLogout('signout');
+    });
+  }
+  if (licenseModal) {
+    licenseModal.addEventListener('click', (e) => {
+      if (e.target === licenseModal) closeLicenseModal();
+    });
+  }
+  if (licenseKeyInput) {
+    licenseKeyInput.addEventListener('input', () => {
+      const clean = sanitizeLicenseKeyInput(licenseKeyInput.value);
+      if (clean !== licenseKeyInput.value) {
+        licenseKeyInput.value = clean;
+      }
+      updateLicenseRolePreview(clean);
+    });
+  }
+  if (licensePasteBtn) {
+    licensePasteBtn.addEventListener('click', async () => {
+      try {
+        const clip = await navigator.clipboard.readText();
+        const clean = sanitizeLicenseKeyInput(clip);
+        if (clean && licenseKeyInput) {
+          licenseKeyInput.value = clean;
+          updateLicenseRolePreview(clean);
+          licenseKeyInput.focus();
+        }
+      } catch {
+        // ignore clipboard permission errors
+      }
+    });
+  }
+  if (licenseForm) {
+    licenseForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (licenseError) licenseError.classList.add('hidden');
+      const raw = licenseKeyInput?.value?.trim() || '';
+      if (!raw) {
+        if (licenseError) {
+          licenseError.textContent = t('licEnterValidKey');
+          licenseError.classList.remove('hidden');
+        }
+        return;
+      }
+      if (licenseActivateBtn) licenseActivateBtn.disabled = true;
+      try {
+        const res = await window.bsma.activateLicense(raw);
+        if (res?.ok) {
+          state.licenseStatus = res.status;
+          delete licenseModal.dataset.locked;
+          renderLicenseUI();
+          licenseKeyInput.value = '';
+          if (licenseRolePreview) licenseRolePreview.classList.add('hidden');
+          closeLicenseModal();
+
+          if (!appView.classList.contains('hidden')) {
+            setupAutoSync();
+            syncPortal();
+          }
+          openLicenseWelcomeModal(res.status);
+        } else {
+          if (licenseError) {
+            licenseError.textContent = res?.error || t('licEnterValidKey');
+            licenseError.classList.remove('hidden');
+          }
+        }
+      } finally {
+        if (licenseActivateBtn) licenseActivateBtn.disabled = false;
+      }
+    });
+  }
+  if (licenseClearBtn) {
+    licenseClearBtn.addEventListener('click', async () => {
+      const res = await window.bsma.deactivateLicense();
+      if (res?.status) {
+        state.licenseStatus = res.status;
+        renderLicenseUI();
+        if (!appView.classList.contains('hidden')) {
+          openLicenseModal({ locked: true });
+        }
+      }
+    });
+  }
+
+  if (welcomeReplayConfettiBtn) {
+    welcomeReplayConfettiBtn.addEventListener('click', () => {
+      launchLicenseConfetti(state.licenseStatus?.role || 'student');
+      playCelebrationChime(state.licenseStatus?.role || 'student');
+    });
+  }
+  if (welcomeEnterBtn) {
+    welcomeEnterBtn.addEventListener('click', () => {
+      licenseWelcomeModal?.classList.add('hidden');
+    });
+  }
+  if (licenseWelcomeModal) {
+    licenseWelcomeModal.addEventListener('click', (e) => {
+      if (e.target === licenseWelcomeModal) licenseWelcomeModal.classList.add('hidden');
+    });
+  }
 
   if (checkUpdateBtn) {
     checkUpdateBtn.addEventListener('click', () => runUpdateCheck({ manual: true }));
@@ -3134,3 +4005,29 @@ async function startUpdateInstall() {
     runUpdateCheck({ manual: false });
   }, 2500);
 })();
+
+async function handleApiError(err) {
+  const msg = String(err?.message || err || '');
+  if (msg.includes('free trial has ended') || msg.includes('LICENSE_REQUIRED')) {
+    await refreshLicenseUI();
+    openLicenseModal({ locked: true });
+    return true;
+  }
+  if (msg.includes('Session expired') || msg.includes('Not authenticated')) {
+    resetSessionUiState();
+    showLogin({ errorMessage: t('sessionExpiredMsg') });
+    return true;
+  }
+  return false;
+}
+
+window.BSMA_SHARED = {
+  state,
+  t,
+  escapeHtml,
+  showToast,
+  switchTab,
+  markTabsDirty,
+  renderActiveTab,
+  handleApiError,
+};
