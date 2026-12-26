@@ -7,7 +7,7 @@ const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 /* BEGIN_LICENSE_PUBLIC_KEY */
 const LICENSE_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEATNRxG30BeLsO8oRAUs2xk4e+vhMULN3F3kUnUvbncRc=
+MCowBQYDK2VwAyEARTpkjCixqE4BkwahJo8YVI6ifazTwSkDqgbt+xf8a90=
 -----END PUBLIC KEY-----`;
 /* END_LICENSE_PUBLIC_KEY */
 
@@ -19,6 +19,7 @@ const ROLE_DEFS = {
 
 const PLAN_DEFS = {
   L: { code: 'L', label: 'Lifetime', durationDays: null },
+  '2': { code: '2', label: '2-Year', durationDays: 730 },
   Y: { code: 'Y', label: '1-Year', durationDays: 365 },
   S: { code: 'S', label: 'Semester', durationDays: 150 },
   M: { code: 'M', label: '30-Day', durationDays: 30 },

@@ -1,5 +1,11 @@
 const BASE_URL = 'https://study.bsma.edu.ge/student';
 const REQUEST_TIMEOUT_MS = 15000;
+const PROGRAM_CACHE_TTL_MS = 60 * 60 * 1000;
+const programCache = new Map();
+
+function clearCaches() {
+  programCache.clear();
+}
 
 async function request(path, { method = 'GET', token = null, body = null } = {}) {
   const headers = {
@@ -37,7 +43,10 @@ async function request(path, { method = 'GET', token = null, body = null } = {})
     data = JSON.parse(text);
   } catch {
     if (!res.ok) {
-      throw new Error(`BSMA server returned HTTP ${res.status} on ${path}`);
+      const err = new Error(`BSMA server returned HTTP ${res.status} on ${path}`);
+      err.status = res.status;
+      err.isNotFound = res.status === 404;
+      throw err;
     }
     throw new Error(`Unexpected response (${res.status}) from ${path}`);
   }
@@ -45,12 +54,16 @@ async function request(path, { method = 'GET', token = null, body = null } = {})
   if (path !== '/login' && (res.status === 401 || data?.error === 'token_expired')) {
     const err = new Error('Session expired. Please sign in again.');
     err.code = 'TOKEN_EXPIRED';
+    err.status = res.status;
     throw err;
   }
 
   if (!res.ok) {
     const fallback = path === '/login' ? 'Invalid student ID or password.' : `HTTP ${res.status} on ${path}`;
-    throw new Error(data?.message || fallback);
+    const err = new Error(data?.message || fallback);
+    err.status = res.status;
+    err.isNotFound = res.status === 404;
+    throw err;
   }
 
   return data;
@@ -620,6 +633,23 @@ async function getLibraryBookingInfo(token, payload = {}) {
   return request('/bib/getBookingInfo', { method: 'POST', token, body: payload });
 }
 
+// Dashboard Overview & Registration Account Summary (Live Verified Endpoints)
+async function getDashboardInfo(token, eduId) {
+  return request(`/dashboardInfo/?id=${encodeURIComponent(eduId)}`, { token });
+}
+
+async function getRegistrationStudentInfo(token) {
+  return request('/registration/getStudentInfo', { method: 'POST', token, body: {} });
+}
+
+async function getRegistrationHistory(token) {
+  return request('/registration/getStudentHistory', { token });
+}
+
+async function getChancelleryUserInfoExtra(token) {
+  return request('/chancellery/getUserInfoExtra', { token });
+}
+
 async function getProgram(token, programId, includeMinorProgram = true) {
   return request('/program/get', {
     method: 'POST',
@@ -628,21 +658,89 @@ async function getProgram(token, programId, includeMinorProgram = true) {
   });
 }
 
+async function getProgramCached(token, studentId, programId, includeMinorProgram = true) {
+  const cacheKey = `${studentId || 'anon'}:${programId}:${includeMinorProgram ? 1 : 0}`;
+  const hit = programCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < PROGRAM_CACHE_TTL_MS && hit.data) {
+    return { data: hit.data, cached: true };
+  }
+  const data = await getProgram(token, programId, includeMinorProgram);
+  if (data) {
+    programCache.set(cacheKey, { data, at: Date.now() });
+  }
+  return { data, cached: false };
+}
+
+async function runTracked(health, key, fn, fallback = null) {
+  const started = Date.now();
+  try {
+    const value = await fn();
+    health[key] = { ok: true, status: 200, ms: Date.now() - started };
+    return value;
+  } catch (err) {
+    const status = err?.status || null;
+    const isNotFound = Boolean(err?.isNotFound || status === 404);
+    health[key] = {
+      ok: false,
+      unavailable: isNotFound,
+      status,
+      ms: Date.now() - started,
+      error: err?.message || 'Unknown error',
+    };
+    return fallback;
+  }
+}
+
 async function getAllDashboardData(token) {
+  const syncStarted = Date.now();
+  const health = {};
+
   const [studentRes, cardRes, examsRes] = await Promise.all([
-    getStudentData(token),
-    getCard(token),
-    getExamSubjects(token).catch(() => ({ result: 'no', subjects: [], selectionOpen: false })),
+    (async () => {
+      const s = Date.now();
+      const r = await getStudentData(token);
+      health.student = { ok: true, status: 200, ms: Date.now() - s };
+      return r;
+    })(),
+    (async () => {
+      const s = Date.now();
+      const r = await getCard(token);
+      health.card = { ok: true, status: 200, ms: Date.now() - s };
+      return r;
+    })(),
+    runTracked(health, 'exams', () => getExamSubjects(token), { result: 'no', subjects: [], selectionOpen: false }),
   ]);
+
+  const studentId = studentRes?.data?.student?.id || cardRes?.card?.student?.id || cardRes?.card?.view?.id || null;
+  let eduId =
+    studentRes?.data?.educationInfo?.id ||
+    cardRes?.card?.view?.eduId ||
+    cardRes?.card?.edu?.id ||
+    null;
 
   const programId =
     studentRes?.data?.program?.id ||
     studentRes?.data?.educationInfo?.programId ||
+    cardRes?.card?.view?.programId ||
     cardRes?.card?.edu?.programId;
 
-  const programRes = programId
-    ? await getProgram(token, programId).catch(() => null)
-    : null;
+  const programStarted = Date.now();
+  let programRes = null;
+  if (programId) {
+    try {
+      const cachedRes = await getProgramCached(token, studentId, programId);
+      programRes = cachedRes.data;
+      health.program = { ok: true, status: 200, ms: Date.now() - programStarted, cached: cachedRes.cached };
+    } catch (err) {
+      health.program = {
+        ok: false,
+        unavailable: Boolean(err?.isNotFound),
+        status: err?.status || null,
+        ms: Date.now() - programStarted,
+        error: err?.message || 'Program fetch failed',
+      };
+    }
+  }
 
   const books = cardRes?.card?.books || [];
   const semesters = cardRes?.card?.semesters || [];
@@ -654,16 +752,26 @@ async function getAllDashboardData(token) {
     ? books.filter((b) => b.semester === latestSemester)
     : books;
 
+  const detailsStarted = Date.now();
+  let detailsFailed = 0;
   const detailsEntries = await Promise.all(
     targetBooks.map(async (book) => {
       try {
         const res = await getCardDetails(token, book.id);
         return [book.id, res?.data || []];
       } catch {
+        detailsFailed++;
         return [book.id, []];
       }
     })
   );
+  health.cardDetails = {
+    ok: detailsFailed === 0,
+    status: detailsFailed === 0 ? 200 : 'partial',
+    ms: Date.now() - detailsStarted,
+    count: targetBooks.length,
+    failed: detailsFailed,
+  };
 
   const detailsByBookId = Object.fromEntries(detailsEntries);
 
@@ -709,11 +817,9 @@ async function getAllDashboardData(token) {
     );
   }
 
-  // Lightweight portalPulse summary (unread counts, alerts, zoom links, this week's timetable)
-  const studentId = studentRes?.data?.student?.id || cardRes?.card?.student?.id || null;
+  // Lightweight portalPulse summary (skip dead 404 userNotification endpoint)
   const [
     unreadNotifications,
-    unreadUserNotifications,
     unreadTasks,
     unreadElLearning,
     lmsNotifications,
@@ -722,24 +828,62 @@ async function getAllDashboardData(token) {
     stipendiaInfo,
     zoomLinks,
     timetable,
+    registrationInfo,
+    dashboardInfo,
   ] = await Promise.all([
-    getUnreadNotificationCount(token).catch(() => null),
-    getUnreadUserNotificationCount(token).catch(() => null),
-    getUnreadTaskCount(token).catch(() => null),
-    getUnreadElLearningCount(token).catch(() => null),
-    getLmsNotifications(token, {}).catch(() => null),
-    getPollForAlert(token, false).catch(() => null),
-    getMandatoryCalendarEvents(token).catch(() => null),
-    checkStipendiaInfo(token).catch(() => null),
-    getZoomLinks(token).catch(() => null),
-    studentId ? getTimetableWeek(token, { studentId, weekOffset: 0 }).catch(() => null) : Promise.resolve(null),
+    runTracked(health, 'unreadNotifications', () => getUnreadNotificationCount(token), null),
+    runTracked(health, 'unreadTasks', () => getUnreadTaskCount(token), null),
+    runTracked(health, 'unreadElLearning', () => getUnreadElLearningCount(token), null),
+    runTracked(health, 'lmsNotifications', () => getLmsNotifications(token, {}), null),
+    runTracked(health, 'pollAlert', () => getPollForAlert(token, false), null),
+    runTracked(health, 'mandatoryEvents', () => getMandatoryCalendarEvents(token), null),
+    runTracked(health, 'stipendiaInfo', () => checkStipendiaInfo(token), null),
+    runTracked(health, 'zoomLinks', () => getZoomLinks(token), null),
+    studentId
+      ? runTracked(health, 'timetable', () => getTimetableWeek(token, { studentId, eduId, weekOffset: 0 }), null)
+      : Promise.resolve(null),
+    runTracked(health, 'registrationInfo', () => getRegistrationStudentInfo(token), null),
+    eduId
+      ? runTracked(health, 'dashboardInfo', () => getDashboardInfo(token, eduId), null)
+      : Promise.resolve(null),
   ]);
+
+  if (!eduId && timetable?.eduId) {
+    eduId = timetable.eduId;
+  }
+
+  // Merge fresher signed profile photo URL from dashboardInfo if missing on student
+  const studentPayload = studentRes?.data ? { ...studentRes.data } : null;
+  if (studentPayload?.student && dashboardInfo?.student?.photo_code && !studentPayload.student.photo_code) {
+    studentPayload.student = { ...studentPayload.student, photo_code: dashboardInfo.student.photo_code };
+  }
+
+  const syncDurationMs = Date.now() - syncStarted;
 
   return {
     fetchedAt: new Date().toISOString(),
-    student: studentRes?.data || null,
+    syncDurationMs,
+    eduId,
+    student: studentPayload,
     card: cardRes?.card || null,
     program: programRes,
+    dashboardInfo: dashboardInfo?.result === 'yes' ? {
+      student: {
+        photo_code: dashboardInfo.student?.photo_code || null,
+        financeVerified: dashboardInfo.student?.financeVerified ?? null,
+        commandVerified: dashboardInfo.student?.commandVerified ?? null,
+        verified: dashboardInfo.student?.verified ?? null,
+        defaultCurrency: dashboardInfo.student?.defaultCurrency ?? 1,
+        ban: dashboardInfo.student?.ban || 'no',
+        banReason: dashboardInfo.student?.banReason || null,
+      },
+      view: dashboardInfo.view || null,
+      programView: Array.isArray(dashboardInfo.programView) ? dashboardInfo.programView[0] || null : null,
+    } : null,
+    registrationInfo: registrationInfo ? {
+      balance: registrationInfo.balance ?? null,
+      calcCredits: registrationInfo.calcCredits || null,
+    } : null,
     latestSemester,
     detailsByBookId,
     exams: {
@@ -750,7 +894,7 @@ async function getAllDashboardData(token) {
     },
     portalPulse: {
       unreadNotifications,
-      unreadUserNotifications,
+      unreadUserNotifications: null,
       unreadTasks,
       unreadElLearning,
       lmsNotifications,
@@ -760,13 +904,19 @@ async function getAllDashboardData(token) {
       zoomLinks: Array.isArray(zoomLinks?.data) ? zoomLinks.data : [],
       timetable,
     },
+    syncHealth: health,
   };
 }
 
 module.exports = {
   buildWeekDaysPayload,
+  clearCaches,
   login,
   getStudentData,
+  getDashboardInfo,
+  getRegistrationStudentInfo,
+  getRegistrationHistory,
+  getChancelleryUserInfoExtra,
   getCard,
   getCardDetails,
   getExamSubjects,

@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, safeStorage, Notification, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, Notification, dialog, shell, Tray, Menu, nativeImage } = require('electron');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const api = require('./api');
@@ -8,6 +9,8 @@ const { LicenseService } = require('./license');
 
 const LEGACY_SESSION_FILE = path.join(app.getPath('userData'), 'session.json');
 const VAULT_FILE = path.join(app.getPath('userData'), 'auth-vault.json');
+const APP_SETTINGS_FILE = path.join(app.getPath('userData'), 'app-settings.json');
+const OFFLINE_CACHE_DIR = path.join(app.getPath('userData'), 'offline-cache');
 const syllabusService = new SyllabusService(path.join(app.getPath('userData'), 'syllabus-cache'));
 const licenseService = new LicenseService(app.getPath('userData'), safeStorage);
 let currentToken = null;
@@ -16,6 +19,86 @@ let currentPassword = null;
 let rememberCurrentSession = false;
 let reauthPromise = null;
 let mainWindow = null;
+let appTray = null;
+let isQuitting = false;
+let appSettings = { minimizeToTray: true, classReminders: true };
+
+function loadAppSettings() {
+  try {
+    if (fs.existsSync(APP_SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(APP_SETTINGS_FILE, 'utf8'));
+      appSettings = {
+        minimizeToTray: parsed?.minimizeToTray !== false,
+        classReminders: parsed?.classReminders !== false,
+      };
+    }
+  } catch {
+    appSettings = { minimizeToTray: true, classReminders: true };
+  }
+  return appSettings;
+}
+
+function saveAppSettings(patch = {}) {
+  appSettings = {
+    ...appSettings,
+    ...patch,
+    minimizeToTray: patch.minimizeToTray !== undefined ? Boolean(patch.minimizeToTray) : appSettings.minimizeToTray,
+    classReminders: patch.classReminders !== undefined ? Boolean(patch.classReminders) : appSettings.classReminders,
+  };
+  try {
+    fs.mkdirSync(path.dirname(APP_SETTINGS_FILE), { recursive: true });
+    fs.writeFileSync(APP_SETTINGS_FILE, JSON.stringify(appSettings, null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+  return appSettings;
+}
+
+function getOfflineSnapshotPath(username) {
+  const clean = String(username || '').trim().toLowerCase();
+  if (!clean) return null;
+  const hash = crypto.createHash('sha256').update(clean).digest('hex').slice(0, 20);
+  return path.join(OFFLINE_CACHE_DIR, `snap-${hash}.json`);
+}
+
+function saveOfflineSnapshot(username, data) {
+  const filePath = getOfflineSnapshotPath(username);
+  if (!filePath || !data) return;
+  try {
+    fs.mkdirSync(OFFLINE_CACHE_DIR, { recursive: true });
+    const payload = JSON.stringify({ savedAt: Date.now(), username, data });
+    const tmp = `${filePath}.tmp`;
+    fs.writeFileSync(tmp, payload, 'utf8');
+    try {
+      fs.renameSync(tmp, filePath);
+    } catch {
+      fs.writeFileSync(filePath, payload, 'utf8');
+    }
+  } catch {
+    // ignore snapshot write errors
+  }
+}
+
+function loadOfflineSnapshot(username) {
+  const filePath = getOfflineSnapshotPath(username);
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (parsed && parsed.data) {
+      return { savedAt: parsed.savedAt || Date.now(), data: parsed.data };
+    }
+  } catch {
+    // ignore corrupt snapshot
+  }
+  return null;
+}
+
+function deleteOfflineSnapshot(username) {
+  const filePath = getOfflineSnapshotPath(username);
+  if (filePath && fs.existsSync(filePath)) {
+    try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+  }
+}
 
 function encryptSecret(secret) {
   if (!secret || !safeStorage.isEncryptionAvailable()) return null;
@@ -198,7 +281,77 @@ function createWindow() {
     }
   });
 
+  // Prevent accidental external navigation or popups inside the Electron renderer window.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeHttpUrl(url)) shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!String(url || '').startsWith('file://')) {
+      event.preventDefault();
+      if (isSafeHttpUrl(url)) shell.openExternal(url).catch(() => {});
+    }
+  });
+
+  // Minimize to Windows System Tray on close when enabled (unless explicitly quitting).
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && appSettings.minimizeToTray && appTray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createTray() {
+  if (appTray) return appTray;
+  try {
+    const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+    const icon = nativeImage.createFromPath(getAssetPath(iconFile));
+    appTray = new Tray(icon);
+    appTray.setToolTip('BSMA Student Tracker');
+
+    const menu = Menu.buildFromTemplate([
+      {
+        label: 'Open BSMA Tracker',
+        click: () => showMainWindow(),
+      },
+      {
+        label: 'Sync Now',
+        click: () => {
+          showMainWindow();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('app:triggerSync');
+          }
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    appTray.setContextMenu(menu);
+    appTray.on('click', () => showMainWindow());
+    appTray.on('double-click', () => showMainWindow());
+  } catch {
+    appTray = null;
+  }
+  return appTray;
 }
 
 const gotInstanceLock = app.requestSingleInstanceLock();
@@ -216,8 +369,13 @@ if (!gotInstanceLock) {
   });
 }
 
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 app.whenReady().then(() => {
   if (!gotInstanceLock) return;
+  loadAppSettings();
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.bsma.studenttracker');
   }
@@ -233,6 +391,7 @@ app.whenReady().then(() => {
     }
   }
   createWindow();
+  createTray();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -240,7 +399,7 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin' && isQuitting) app.quit();
 });
 
 async function refreshSessionToken() {
@@ -324,6 +483,9 @@ ipcMain.handle('auth:login', async (_event, { username, password, smsCode, remem
 
   const res = await api.login(cleanUser, rawPass, smsCode);
   if (res.result === 'yes' && res.token) {
+    if (currentUsername && currentUsername !== cleanUser) {
+      resetElibRuntimeSession();
+    }
     currentToken = res.token;
     currentUsername = cleanUser;
     currentPassword = rawPass;
@@ -369,6 +531,7 @@ ipcMain.handle('auth:switchAccount', async (_event, { username }) => {
   if (!token && password) {
     const res = await api.login(cleanUser, password);
     if (res.result === 'yes' && res.token) {
+      resetElibRuntimeSession();
       currentToken = res.token;
       currentUsername = cleanUser;
       currentPassword = password;
@@ -386,6 +549,7 @@ ipcMain.handle('auth:switchAccount', async (_event, { username }) => {
     };
   }
 
+  resetElibRuntimeSession();
   currentToken = token;
   currentUsername = cleanUser;
   currentPassword = password;
@@ -412,6 +576,8 @@ ipcMain.handle('auth:prefillAccount', (_event, { username }) => {
 
 ipcMain.handle('auth:logout', (_event, payload = {}) => {
   const mode = payload?.mode === 'switch' ? 'switch' : 'signout';
+  api.clearCaches();
+  resetElibRuntimeSession();
   // On Sign Out, clear active portal session token so auto-login stops, while keeping saved credentials if user chose Remember Me (use × to forget).
   const vault = clearActiveSessionInVault({ removeAccount: false, clearTokenOnly: mode !== 'switch' });
   return { ok: true, mode, accounts: listSavedAccounts(vault) };
@@ -420,8 +586,12 @@ ipcMain.handle('auth:logout', (_event, payload = {}) => {
 ipcMain.handle('auth:forgetAccount', (_event, { username }) => {
   const cleanUser = String(username || '').trim();
   if (currentUsername === cleanUser) {
+    api.clearCaches();
     clearRuntimeSession();
+    resetElibRuntimeSession();
   }
+  clearElibVault(cleanUser);
+  deleteOfflineSnapshot(cleanUser);
   const vault = readVault();
   if (vault.activeUsername === cleanUser) {
     vault.activeUsername = null;
@@ -443,7 +613,7 @@ ipcMain.handle('portal:fetchAll', async () => {
   const data = await withAutoReauth((token) => api.getAllDashboardData(token));
   if (rememberCurrentSession && currentUsername) {
     const stu = data?.student?.student;
-    const edu = data?.card?.edu;
+    const edu = data?.card?.view || data?.card?.edu;
     const prog = data?.student?.program;
     const fullName = stu
       ? `${stu.firstName || stu.name || ''} ${stu.lastName || ''}`.trim()
@@ -469,11 +639,21 @@ ipcMain.handle('portal:fetchAll', async () => {
       });
     }
   }
-  return {
+  const resultPayload = {
     ...data,
     authUsername: currentUsername,
     savedAccounts: listSavedAccounts(),
   };
+  if (currentUsername) {
+    saveOfflineSnapshot(currentUsername, resultPayload);
+  }
+  return resultPayload;
+});
+
+ipcMain.handle('portal:getOfflineSnapshot', () => {
+  requireLicensed();
+  if (!currentUsername) return null;
+  return loadOfflineSnapshot(currentUsername);
 });
 
 ipcMain.handle('portal:fetchSubjectDetails', async (_event, resultId) => {
@@ -546,8 +726,32 @@ ipcMain.handle('theme:pickBackgroundImage', async () => {
 
 ipcMain.handle('notify:show', (_event, { title, body }) => {
   if (Notification.isSupported()) {
-    new Notification({ title, body }).show();
+    const n = new Notification({ title, body });
+    n.on('click', () => showMainWindow());
+    n.show();
   }
+});
+
+ipcMain.handle('notify:classReminder', (_event, { title, body, zoomUrl = '' } = {}) => {
+  if (!appSettings.classReminders || !Notification.isSupported()) return { shown: false };
+  const n = new Notification({ title, body });
+  n.on('click', () => {
+    if (zoomUrl && isSafeHttpUrl(zoomUrl)) {
+      shell.openExternal(String(zoomUrl).trim()).catch(() => {});
+    } else {
+      showMainWindow();
+    }
+  });
+  n.show();
+  return { shown: true };
+});
+
+ipcMain.handle('app:getSettings', () => {
+  return { ...appSettings };
+});
+
+ipcMain.handle('app:setSettings', (_event, patch = {}) => {
+  return { ...saveAppSettings(patch) };
 });
 
 ipcMain.handle('app:getVersion', () => {
@@ -559,6 +763,7 @@ ipcMain.handle('update:check', async () => {
 });
 
 ipcMain.handle('update:install', async (_event, updateInfo) => {
+  isQuitting = true;
   return updater.downloadAndInstallUpdate(updateInfo || {}, (progress) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('update:progress', progress);
@@ -717,7 +922,7 @@ ipcMain.handle('portal:getLmsGroupsAndCourses', async (_event, { learningYear, r
     if (!selectedGroup) {
       selectedGroup = groups.find((g) => String(g.id) === String(groupsRes?.selectedGroupId)) || groups[0] || null;
     }
-    const targetYear = learningYear || selectedGroup?.learningYear || '';
+    const targetYear = learningYear || selectedGroup?.year || selectedGroup?.learningYear || '';
     const targetGroupId = registrationGroupId || selectedGroup?.id || '';
     let courses = [];
     if (targetGroupId) {
@@ -813,7 +1018,16 @@ ipcMain.handle('portal:markNotificationRead', async (_event, { notification } = 
 
 ipcMain.handle('portal:getTasks', async (_event, params = {}) => {
   requireLicensed();
-  return withAutoReauth((token) => api.getMiniTasks(token, params));
+  return withAutoReauth(async (token) => {
+    try {
+      return await api.getMiniTasks(token, params);
+    } catch (err) {
+      if (err?.isNotFound || err?.status === 404) {
+        return { unavailable: true, data: [], total: 0, message: err.message };
+      }
+      throw err;
+    }
+  });
 });
 
 ipcMain.handle('portal:markTasksRead', async () => {
@@ -845,37 +1059,93 @@ ipcMain.handle('portal:markCalendarSeen', async (_event, { id } = {}) => {
   return withAutoReauth((token) => api.markCalendarEventSeen(token, id));
 });
 
-ipcMain.handle('portal:getFinancesAndFellowship', async (_event, { learningSeasonId = null, page = 1, limit = 20 } = {}) => {
+ipcMain.handle('portal:getFinancesAndFellowship', async (_event, { learningSeasonId = null, page = 1, limit = 20, eduId = null } = {}) => {
   requireLicensed();
   return withAutoReauth(async (token) => {
-    const [yearsRes, financesRes, verifyRes, eventsRes, stipendRes, menuRes, availRes, myDatesRes] = await Promise.all([
-      api.getFinanceLearningYears(token).catch(() => ({ data: [] })),
-      api.getStudentFinances(token).catch(() => ({ data: [] })),
-      api.getFinanceVerifyStatus(token).catch(() => null),
-      api.getFinanceEvents(token, page, limit).catch(() => ({ data: [], total: 0 })),
-      api.checkStipendiaInfo(token).catch(() => null),
-      api.getFellowshipMenu(token).catch(() => null),
-      api.getFellowshipDates(token, 1, 25).catch(() => ({ data: [], dates: {} })),
-      api.getFellowshipStudentDates(token, 1, 25).catch(() => ({ data: [], total: 0 })),
+    const track = async (fn, fallback = null) => {
+      try {
+        return { ok: true, data: await fn() };
+      } catch (err) {
+        return { ok: false, unavailable: Boolean(err?.isNotFound || err?.status === 404), status: err?.status || null, error: err?.message, data: fallback };
+      }
+    };
+
+    const [
+      regInfoR,
+      regHistR,
+      userExtraR,
+      dashInfoR,
+      yearsR,
+      financesR,
+      verifyR,
+      eventsR,
+      stipendR,
+      menuR,
+      availR,
+      myDatesR,
+    ] = await Promise.all([
+      track(() => api.getRegistrationStudentInfo(token), null),
+      track(() => api.getRegistrationHistory(token), { data: [] }),
+      track(() => api.getChancelleryUserInfoExtra(token), null),
+      eduId ? track(() => api.getDashboardInfo(token, eduId), null) : Promise.resolve({ ok: false, data: null }),
+      track(() => api.getFinanceLearningYears(token), { data: [] }),
+      track(() => api.getStudentFinances(token), { data: [] }),
+      track(() => api.getFinanceVerifyStatus(token), null),
+      track(() => api.getFinanceEvents(token, page, limit), { data: [], total: 0 }),
+      track(() => api.checkStipendiaInfo(token), null),
+      track(() => api.getFellowshipMenu(token), null),
+      track(() => api.getFellowshipDates(token, 1, 25), { data: [], dates: {} }),
+      track(() => api.getFellowshipStudentDates(token, 1, 25), { data: [], total: 0 }),
     ]);
-    const learningYears = Array.isArray(yearsRes?.data) ? yearsRes.data : [];
+
+    const learningYears = Array.isArray(yearsR.data?.data) ? yearsR.data.data : [];
     const activeSeasonId = learningSeasonId || (learningYears[0]?.id ?? null);
     const meta = activeSeasonId !== null
       ? await api.getFinanceMeta(token, activeSeasonId).catch(() => null)
       : null;
 
+    const legacyFinancesAvailable = Boolean(yearsR.ok || financesR.ok || eventsR.ok || verifyR.ok);
+    const fellowshipBookingAvailable = Boolean(availR.ok || myDatesR.ok);
+    const extra = userExtraR.data || null;
+    const dashView = dashInfoR.data?.view || null;
+    const dashProgView = Array.isArray(dashInfoR.data?.programView) ? dashInfoR.data.programView[0] || null : null;
+
     return {
+      legacyFinancesAvailable,
+      fellowshipBookingAvailable,
+      registrationInfo: regInfoR.data ? {
+        balance: regInfoR.data.balance ?? null,
+        calcCredits: regInfoR.data.calcCredits || null,
+      } : null,
+      portalAccountView: dashView ? {
+        financeVerified: Boolean(dashView.financeVerified),
+        allowBuyCredit: Boolean(dashView.allowBuyCredit),
+        defaultCurrency: dashView.defaultCurrency ?? 1,
+        gpa: dashView.gpa ?? dashProgView?.gpa ?? null,
+        credit: dashView.credit ?? dashProgView?.sumOfCredit ?? null,
+        programCredit: dashView.programCredit ?? dashProgView?.programCredit ?? null,
+        averageScore: dashView.averageScore ?? null,
+        averageResult: dashView.averageResult ?? null,
+        status: dashView.status || null,
+      } : null,
+      officialExtra: extra ? {
+        credit: extra.st_credit ?? null,
+        gpa: extra.st_gpa ?? null,
+        validUntil: extra.st_valid_until || null,
+        yearWord: extra.st_year_word || null,
+      } : null,
+      registrationHistory: Array.isArray(regHistR.data?.data) ? regHistR.data.data : [],
       learningYears,
       activeSeasonId,
       meta,
-      finances: Array.isArray(financesRes?.data) ? financesRes.data : [],
-      verifyStatus: verifyRes,
-      events: Array.isArray(eventsRes?.data) ? eventsRes.data : [],
-      eventsTotal: Number(eventsRes?.total || 0),
-      stipendiaInfo: stipendRes,
-      fellowshipMenu: menuRes,
-      fellowshipAvailable: availRes,
-      fellowshipMyDates: Array.isArray(myDatesRes?.data) ? myDatesRes.data : [],
+      finances: Array.isArray(financesR.data?.data) ? financesR.data.data : [],
+      verifyStatus: verifyR.data,
+      events: Array.isArray(eventsR.data?.data) ? eventsR.data.data : [],
+      eventsTotal: Number(eventsR.data?.total || 0),
+      stipendiaInfo: stipendR.data,
+      fellowshipMenu: menuR.data,
+      fellowshipAvailable: availR.data,
+      fellowshipMyDates: Array.isArray(myDatesR.data?.data) ? myDatesR.data.data : [],
     };
   });
 });
@@ -1001,4 +1271,673 @@ ipcMain.handle('portal:getBorrowedBooks', async (_event, { page = 1, limit = 20 
 ipcMain.handle('portal:toggleLibraryBookmark', async (_event, { id, save = true } = {}) => {
   requireLicensed();
   return withAutoReauth((token) => (save ? api.saveMyLibraryBook(token, id) : api.removeMyLibraryBook(token, id)));
+});
+
+// Public bilingual BSMA Academy News feed (https://bsma.edu.ge/webApi/plugin/news/{en|ka})
+const academyNewsCache = new Map();
+const ACADEMY_NEWS_TTL_MS = 10 * 60 * 1000;
+
+function stripHtmlToExcerpt(html, title = '') {
+  if (!html) return '';
+  let text = String(html)
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<img[^>]*>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&rsquo;|&lsquo;|&#39;/gi, "'")
+    .replace(/&rdquo;|&ldquo;|&quot;/gi, '"')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanTitle = String(title || '').trim();
+  if (cleanTitle && text.toLowerCase().startsWith(cleanTitle.toLowerCase())) {
+    text = text.slice(cleanTitle.length).trim();
+  }
+  if (text.length > 210) {
+    text = `${text.slice(0, 207).replace(/\s+\S*$/, '')}…`;
+  }
+  return text;
+}
+
+ipcMain.handle('portal:getAcademyNews', async (_event, { lang = 'en', limit = 10, forceRefresh = false } = {}) => {
+  const safeLang = lang === 'ka' ? 'ka' : 'en';
+  const safeLimit = Math.min(20, Math.max(1, Number(limit) || 10));
+  const cacheKey = `${safeLang}:${safeLimit}`;
+  const cached = academyNewsCache.get(cacheKey);
+  if (!forceRefresh && cached && Date.now() - cached.at < ACADEMY_NEWS_TTL_MS) {
+    return cached.payload;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const res = await fetch(
+      `https://bsma.edu.ge/webApi/plugin/news/${safeLang}?start=0&limit=${safeLimit}&order=DESC`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`BSMA news HTTP ${res.status}`);
+    }
+    const json = await res.json();
+    const rawList = Array.isArray(json?.data) ? json.data : [];
+    const items = rawList.map((item) => {
+      const id = item?.id;
+      const title = String(item?.title || '').trim();
+      const rawImg = String(item?.image || '').trim();
+      const imageUrl = rawImg
+        ? (rawImg.startsWith('http') ? rawImg : `https://bsma.edu.ge${rawImg.startsWith('/') ? '' : '/'}${rawImg}`)
+        : '';
+      const rawUrl = String(item?.url || '').trim();
+      const url = rawUrl && isSafeHttpUrl(rawUrl)
+        ? rawUrl
+        : `https://bsma.edu.ge/news/${encodeURIComponent(id ?? '')}`;
+      const excerpt = stripHtmlToExcerpt(item?.short_content || item?.content || '', title);
+      return {
+        id,
+        date: String(item?.create_date || '').trim(),
+        title,
+        excerpt,
+        imageUrl,
+        url,
+        isMain: Number(item?.main) === 1,
+      };
+    }).filter((x) => x.title);
+
+    const payload = {
+      lang: safeLang,
+      totalCount: Number(json?.totalCount || items.length),
+      items,
+      fetchedAt: Date.now(),
+    };
+    academyNewsCache.set(cacheKey, { at: Date.now(), payload });
+    return payload;
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+// BSMA E-Library direct session (strictly via https://library.bsma.edu.ge/?action=el_baza&lang=ge)
+const ELIB_BASE = 'https://library.bsma.edu.ge';
+const ELIB_LOGIN_PAGE = `${ELIB_BASE}/?action=el_baza&lang=ge`;
+const ELIB_LOGIN_POST = `${ELIB_BASE}/?action=elbooks`;
+const ELIB_SEARCH_POST = `${ELIB_BASE}/?action=elbooks_search`;
+const ELIB_VAULT_FILE = path.join(app.getPath('userData'), 'library-auth.json');
+
+let elibSession = {
+  connected: false,
+  cookie: '',
+  pn: '',
+  ownerUser: '',
+  categories: [],
+  allBooksCache: null,
+  allBooksAt: 0,
+};
+const ELIB_INDEX_TTL_MS = 15 * 60 * 1000;
+
+function resetElibRuntimeSession() {
+  elibSession = {
+    connected: false,
+    cookie: '',
+    pn: '',
+    ownerUser: '',
+    categories: [],
+    allBooksCache: null,
+    allBooksAt: 0,
+  };
+}
+
+function getElibOwnerKey(explicitUser) {
+  return String(explicitUser || currentUsername || 'default').trim().toLowerCase() || 'default';
+}
+
+function readAllElibVault() {
+  try {
+    if (!fs.existsSync(ELIB_VAULT_FILE)) return { accounts: {} };
+    const raw = JSON.parse(fs.readFileSync(ELIB_VAULT_FILE, 'utf8'));
+    if (raw && raw.accounts && typeof raw.accounts === 'object') {
+      return raw;
+    }
+    // Migrate legacy single-user library-auth.json safely under current user
+    if (raw && raw.pn && raw.encryptedPs) {
+      const migrated = { accounts: { [getElibOwnerKey()]: raw } };
+      fs.writeFileSync(ELIB_VAULT_FILE, JSON.stringify(migrated, null, 2), 'utf8');
+      return migrated;
+    }
+  } catch {
+    // ignore
+  }
+  return { accounts: {} };
+}
+
+function readElibVault(explicitUser) {
+  try {
+    const all = readAllElibVault();
+    const entry = all.accounts?.[getElibOwnerKey(explicitUser)];
+    const pn = entry?.pn ? String(entry.pn) : '';
+    const ps = entry?.encryptedPs ? decryptSecret(entry.encryptedPs) : '';
+    if (pn && ps) return { pn, ps };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeElibVault(pn, ps, explicitUser) {
+  try {
+    const encryptedPs = encryptSecret(ps);
+    if (!encryptedPs) return;
+    const all = readAllElibVault();
+    all.accounts[getElibOwnerKey(explicitUser)] = {
+      pn: String(pn),
+      encryptedPs,
+      savedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(ELIB_VAULT_FILE, JSON.stringify(all, null, 2), 'utf8');
+  } catch {
+    // ignore vault write errors
+  }
+}
+
+function clearElibVault(explicitUser) {
+  try {
+    if (!fs.existsSync(ELIB_VAULT_FILE)) return;
+    const all = readAllElibVault();
+    const key = getElibOwnerKey(explicitUser);
+    if (all.accounts && all.accounts[key]) {
+      delete all.accounts[key];
+      fs.writeFileSync(ELIB_VAULT_FILE, JSON.stringify(all, null, 2), 'utf8');
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function extractPhpSessionCookie(res, fallback = '') {
+  try {
+    const raw = typeof res.headers.getSetCookie === 'function'
+      ? res.headers.getSetCookie()
+      : [res.headers.get('set-cookie') || ''];
+    for (const line of raw) {
+      const m = String(line || '').match(/PHPSESSID=([^;\s]+)/i);
+      if (m && m[1]) return `PHPSESSID=${m[1]}`;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function decodeHtmlText(str) {
+  return String(str || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&rsquo;|&lsquo;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&mdash;/gi, '—')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseElibCategories(html) {
+  const cats = [];
+  const seen = new Set();
+  const re = /href=["'](elbooks2\.php\?type=[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const href = m[1];
+    const typeMatch = href.match(/type=([^&]+)/i);
+    if (!typeMatch) continue;
+    let typeName = typeMatch[1];
+    try { typeName = decodeURIComponent(typeName); } catch { /* keep raw */ }
+    typeName = decodeHtmlText(typeName);
+    if (!typeName || seen.has(typeName)) continue;
+    seen.add(typeName);
+    cats.push({ type: typeName, label: typeName });
+  }
+  return cats;
+}
+
+function isIgnoredElibHref(rawHref) {
+  if (!rawHref) return true;
+  if (rawHref.startsWith('#') || rawHref.startsWith('javascript:') || rawHref.startsWith('mailto:')) return true;
+  if (/bsma\.library\.ac\.ge/i.test(rawHref)) return true;
+  if (/\?action=(misia|strategia|standart|tanamshromlebi|cignisgatana|katalogebi|abonimenti|new|el_baza|contact|Zebna_index|question|elbooks)/i.test(rawHref)) {
+    return true;
+  }
+  if (/elbooks2\.php/i.test(rawHref)) return true;
+  if (/\.(css|js|ico|png|jpg|jpeg|gif|svg|webp)(\?|$)/i.test(rawHref)) return true;
+  return false;
+}
+
+function resolveElibUrl(rawHref) {
+  const clean = String(rawHref || '').trim().replace(/\\/g, '/');
+  if (/^https?:\/\//i.test(clean)) return clean;
+  try {
+    return new URL(clean, `${ELIB_BASE}/`).toString();
+  } catch {
+    return `${ELIB_BASE}/${clean.replace(/^\/+/, '')}`;
+  }
+}
+
+const GENERIC_ELIB_LINK_RE = /^(გახსნა|ჩამოტვირთვა|გადმოწერა|წაკითხვა|pdf|doc|docx|djvu|epub|zip|open|download|view|file|book|here)$/i;
+
+const GENERIC_ELIB_IMG_RE = /(?:images\/|img\/g\d+|download|pdf|doc|icon|btn|button|arrow|spacer|blank|pixel|c1\.png|c2\.png|c3\.png|webease|bsma\.jpg|dzieba|nplg|libge|help\.jpg|webmail|imo\.jpg)/i;
+
+function extractCoverImgFromHtml(html) {
+  const m = html.match(/<img\b[^>]+src=["']([^"']+)["']/i);
+  if (!m || !m[1]) return '';
+  const src = String(m[1]).trim();
+  if (!src || src.startsWith('data:') || GENERIC_ELIB_IMG_RE.test(src)) return '';
+  const resolved = resolveElibUrl(src);
+  return isSafeHttpUrl(resolved) ? resolved : '';
+}
+
+function extractTitleFromUrl(url) {
+  try {
+    const u = new URL(url);
+    for (const param of ['file', 'filename', 'name', 'book', 'title', 'doc']) {
+      const v = u.searchParams.get(param);
+      if (v) {
+        const clean = decodeURIComponent(v).split(/[\\/]/).pop().replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').trim();
+        if (clean && !GENERIC_ELIB_LINK_RE.test(clean)) return clean;
+      }
+    }
+    const lastSeg = decodeURIComponent(u.pathname.split('/').pop() || '');
+    const stripped = lastSeg.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').trim();
+    if (stripped && !GENERIC_ELIB_LINK_RE.test(stripped)) return stripped;
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function parseElibBooksHtml(html, fallbackCategory = '') {
+  const items = [];
+  const seen = new Set();
+
+  // Pass 1: Match ONLY innermost (leaf) <tr> rows so outer layout tables never slice book rows in half.
+  const leafTrRe = /<tr\b[^>]*>(?:(?!<tr\b)[\s\S])*?<\/tr>/gi;
+  let trMatch;
+  let prevMeaningfulCells = [];
+  while ((trMatch = leafTrRe.exec(html)) !== null) {
+    const rowHtml = trMatch[0];
+    const cells = [];
+    const tdRe = /<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi;
+    let tdMatch;
+    while ((tdMatch = tdRe.exec(rowHtml)) !== null) {
+      const txt = decodeHtmlText(tdMatch[1]);
+      if (txt) cells.push(txt);
+    }
+
+    const linkMatches = [...rowHtml.matchAll(/<a\b[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)];
+    const chosen = linkMatches.find((m) => !isIgnoredElibHref(String(m[1] || '').trim()));
+
+    const meaningful = cells.filter((c) => !/^\d+\.?$/.test(c) && !GENERIC_ELIB_LINK_RE.test(c));
+    if (!chosen) {
+      if (meaningful.length) prevMeaningfulCells = meaningful;
+      continue;
+    }
+
+    const rawHref = String(chosen[1] || '').trim();
+    const url = resolveElibUrl(rawHref);
+    if (!isSafeHttpUrl(url) || seen.has(url)) continue;
+
+    const linkText = decodeHtmlText(chosen[2]);
+    const attrTitleMatch = chosen[0].match(/(?:title|alt)=["']([^"']+)["']/i);
+    const attrTitle = attrTitleMatch ? decodeHtmlText(attrTitleMatch[1]) : '';
+    const linkIsGeneric = !linkText || GENERIC_ELIB_LINK_RE.test(linkText);
+
+    const rowNonLink = meaningful.filter((c) => c !== linkText);
+    let title = '';
+    let author = '';
+
+    if (!linkIsGeneric) {
+      title = linkText;
+      author = rowNonLink[0] || '';
+    } else if (rowNonLink.length > 0) {
+      // Pick the longest meaningful cell as title if 2+ cells exist (handles Author | Title or Title | Author)
+      if (rowNonLink.length >= 2) {
+        title = rowNonLink[0];
+        author = rowNonLink[1];
+      } else {
+        title = rowNonLink[0];
+      }
+    } else if (attrTitle && !GENERIC_ELIB_LINK_RE.test(attrTitle)) {
+      title = attrTitle;
+    } else if (prevMeaningfulCells.length > 0) {
+      title = prevMeaningfulCells[0];
+      author = prevMeaningfulCells[1] || '';
+    } else {
+      title = extractTitleFromUrl(url) || `${fallbackCategory || 'BSMA Book'} #${items.length + 1}`;
+    }
+
+    const coverUrl = extractCoverImgFromHtml(rowHtml);
+    prevMeaningfulCells = [];
+    if (!title) continue;
+    seen.add(url);
+    items.push({
+      id: `elib:${Buffer.from(url).toString('base64').slice(0, 24)}`,
+      title,
+      author,
+      category: fallbackCategory,
+      coverUrl,
+      url,
+    });
+  }
+
+  // Pass 2: Fallback for non-table book/document links (capture nearby preceding text when link text is "download")
+  const docLinkRe = /<a\b[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let docMatch;
+  while ((docMatch = docLinkRe.exec(html)) !== null) {
+    const rawHref = String(docMatch[1] || '').trim();
+    if (isIgnoredElibHref(rawHref)) continue;
+    const looksLikeBook = /\.(pdf|docx?|djvu|epub|rtf|txt|zip|rar)(\?|$)/i.test(rawHref) ||
+      /(download|elbooks|books|files|uploads|library|pdf|book_id|file=)/i.test(rawHref);
+    if (!looksLikeBook) continue;
+    const url = resolveElibUrl(rawHref);
+    if (!isSafeHttpUrl(url) || seen.has(url)) continue;
+
+    let title = decodeHtmlText(docMatch[2]);
+    if (!title || GENERIC_ELIB_LINK_RE.test(title)) {
+      const beforeStart = Math.max(0, docMatch.index - 420);
+      const beforeSnippet = decodeHtmlText(html.slice(beforeStart, docMatch.index));
+      const candidate = beforeSnippet.split(/[|•\n]/).map((s) => s.trim()).filter((s) => s.length > 3 && !GENERIC_ELIB_LINK_RE.test(s)).pop() || '';
+      title = extractTitleFromUrl(url) || candidate || `${fallbackCategory || 'BSMA Book'} #${items.length + 1}`;
+    }
+    seen.add(url);
+    items.push({
+      id: `elib:${Buffer.from(url).toString('base64').slice(0, 24)}`,
+      title,
+      author: '',
+      category: fallbackCategory,
+      url,
+    });
+  }
+
+  return items;
+}
+
+async function performElibLogin(pn, ps) {
+  const cleanPn = String(pn || '').trim();
+  const cleanPs = String(ps || '').trim();
+  if (!cleanPn || !cleanPs) {
+    throw new Error('Please enter both your Personal ID and Library password.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    // 1. Load official login page https://library.bsma.edu.ge/?action=el_baza&lang=ge to obtain PHPSESSID
+    const initRes = await fetch(ELIB_LOGIN_PAGE, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const cookie = extractPhpSessionCookie(initRes);
+
+    // 2. Submit form1 (pn, ps, Submit) to ?action=elbooks
+    const formBody = new URLSearchParams({
+      pn: cleanPn,
+      ps: cleanPs,
+      Submit: 'შესვლა',
+    });
+    const loginRes = await fetch(ELIB_LOGIN_POST, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        ...(cookie ? { Cookie: cookie } : {}),
+        Referer: ELIB_LOGIN_PAGE,
+      },
+      body: formBody.toString(),
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    if (!loginRes.ok) {
+      throw new Error(`BSMA Library HTTP ${loginRes.status}`);
+    }
+
+    const finalCookie = extractPhpSessionCookie(loginRes, cookie);
+    const html = await loginRes.text();
+
+    const stillOnLoginForm = /name=["']pn["']/i.test(html) && /name=["']ps["']/i.test(html);
+    const hasErrorText = /(არასწორ|შეცდომ|ვერ მოიძებნა|invalid|incorrect|wrong password|access denied)/i.test(html);
+    const hasCatalog = /action=["']\?action=elbooks_search["']/i.test(html) || /elbooks2\.php\?type=/i.test(html);
+
+    if (stillOnLoginForm || hasErrorText || !hasCatalog) {
+      throw new Error('Invalid BSMA Library Personal ID or password. Visit the BSMA Library in person to get your individual code.');
+    }
+
+    const categories = parseElibCategories(html);
+    elibSession = {
+      connected: true,
+      cookie: finalCookie,
+      pn: cleanPn,
+      ownerUser: getElibOwnerKey(),
+      categories,
+      allBooksCache: null,
+      allBooksAt: 0,
+    };
+    return { connected: true, pn: cleanPn, categories };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+ipcMain.handle('library:getSessionStatus', async () => {
+  requireLicensed();
+  const owner = getElibOwnerKey();
+  if (elibSession.connected && elibSession.ownerUser === owner) {
+    return { connected: true, pn: elibSession.pn, categories: elibSession.categories };
+  }
+  if (elibSession.connected && elibSession.ownerUser !== owner) {
+    resetElibRuntimeSession();
+  }
+  const saved = readElibVault();
+  if (saved) {
+    try {
+      return await performElibLogin(saved.pn, saved.ps);
+    } catch {
+      clearElibVault();
+    }
+  }
+  return { connected: false, pn: '', categories: [] };
+});
+
+ipcMain.handle('library:login', async (_event, { pn, ps, remember = true } = {}) => {
+  requireLicensed();
+  const res = await performElibLogin(pn, ps);
+  if (remember) writeElibVault(pn, ps);
+  else clearElibVault();
+  return res;
+});
+
+async function fetchElibCategoryBooks(category) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(`${ELIB_BASE}/elbooks2.php?type=${encodeURIComponent(category)}`, {
+      method: 'GET',
+      headers: {
+        ...(elibSession.cookie ? { Cookie: elibSession.cookie } : {}),
+        Referer: ELIB_LOGIN_POST,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`BSMA Library HTTP ${res.status}`);
+    const html = await res.text();
+    if (/name=["']pn["']/i.test(html) && /name=["']ps["']/i.test(html)) {
+      elibSession = { connected: false, cookie: '', pn: '', categories: [], allBooksCache: null, allBooksAt: 0 };
+      throw new Error('BSMA Library session expired. Please sign in again.');
+    }
+    return parseElibBooksHtml(html, category);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+ipcMain.handle('library:getAllElibBooks', async (_event, { forceRefresh = false } = {}) => {
+  requireLicensed();
+  if (!elibSession.connected) {
+    throw new Error('Please sign in to BSMA Library first.');
+  }
+  if (!forceRefresh && elibSession.allBooksCache && Date.now() - elibSession.allBooksAt < ELIB_INDEX_TTL_MS) {
+    return elibSession.allBooksCache;
+  }
+
+  const cats = Array.isArray(elibSession.categories) ? elibSession.categories : [];
+  const byUrl = new Map();
+  const categoryCounts = {};
+  const BATCH_SIZE = 4;
+
+  for (let i = 0; i < cats.length; i += BATCH_SIZE) {
+    const batch = cats.slice(i, i + BATCH_SIZE);
+    const settled = await Promise.allSettled(batch.map((c) => fetchElibCategoryBooks(c.type)));
+    for (let j = 0; j < batch.length; j++) {
+      const catType = batch[j].type;
+      const result = settled[j];
+      if (result.status === 'rejected') {
+        if (/expired|sign in/i.test(String(result.reason?.message || ''))) {
+          throw result.reason;
+        }
+        categoryCounts[catType] = 0;
+        continue;
+      }
+      const list = result.value || [];
+      categoryCounts[catType] = list.length;
+      for (const bk of list) {
+        const existing = byUrl.get(bk.url);
+        if (!existing) {
+          byUrl.set(bk.url, { ...bk, categories: [catType] });
+        } else {
+          if (!existing.categories.includes(catType)) existing.categories.push(catType);
+          if (!existing.author && bk.author) existing.author = bk.author;
+        }
+      }
+    }
+  }
+
+  const items = [...byUrl.values()].map((bk) => ({
+    ...bk,
+    category: bk.categories.join(' • '),
+  }));
+
+  const payload = {
+    items,
+    total: items.length,
+    categoryCounts,
+    indexedAt: Date.now(),
+  };
+  elibSession.allBooksCache = payload;
+  elibSession.allBooksAt = Date.now();
+  return payload;
+});
+
+ipcMain.handle('library:openElibBook', async (_event, { url, title = 'BSMA Book' } = {}) => {
+  requireLicensed();
+  if (!elibSession.connected) {
+    throw new Error('Please sign in to BSMA Library first.');
+  }
+  const cleanUrl = String(url || '').trim();
+  if (!isSafeHttpUrl(cleanUrl)) {
+    throw new Error('Invalid book URL.');
+  }
+
+  const cacheDir = path.join(app.getPath('userData'), 'library-cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  const fetchWithSession = async (targetUrl) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      return await fetch(targetUrl, {
+        method: 'GET',
+        headers: {
+          ...(elibSession.cookie ? { Cookie: elibSession.cookie } : {}),
+          Referer: ELIB_LOGIN_POST,
+        },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let res = await fetchWithSession(cleanUrl);
+  if (!res.ok) throw new Error(`BSMA Library download HTTP ${res.status}`);
+
+  let contentType = String(res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    const html = await res.text();
+    if (/name=["']pn["']/i.test(html) && /name=["']ps["']/i.test(html)) {
+      elibSession = { connected: false, cookie: '', pn: '', categories: [], allBooksCache: null, allBooksAt: 0 };
+      throw new Error('BSMA Library session expired. Please sign in again.');
+    }
+    // Some download.php pages redirect via meta refresh, JS location, or iframe/embed to the real PDF.
+    const nested =
+      html.match(/content=["']\d+;\s*url=([^"']+)["']/i)?.[1] ||
+      html.match(/(?:window\.location|location\.href)\s*=\s*["']([^"']+)["']/i)?.[1] ||
+      html.match(/<(?:iframe|embed|object|a)[^>]+(?:src|href|data)=["']([^"']+\.(?:pdf|docx?|djvu|epub|zip|rar)[^"']*)["']/i)?.[1];
+    if (nested) {
+      const nestedUrl = resolveElibUrl(nested);
+      res = await fetchWithSession(nestedUrl);
+      if (!res.ok) throw new Error(`BSMA Library file HTTP ${res.status}`);
+      contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    } else {
+      await shell.openExternal(cleanUrl);
+      return { opened: true, external: true };
+    }
+  }
+
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length) throw new Error('Received empty book file from BSMA Library.');
+
+  const disp = String(res.headers.get('content-disposition') || '');
+  const dispMatch = disp.match(/filename\*?=(?:UTF-8''|"?)([^";\r\n"]+)/i);
+  let fileName = '';
+  if (dispMatch?.[1]) {
+    try { fileName = decodeURIComponent(dispMatch[1].trim()); } catch { fileName = dispMatch[1].trim(); }
+  }
+  if (!fileName) {
+    const ext =
+      contentType.includes('pdf') ? '.pdf' :
+      contentType.includes('wordprocessingml') ? '.docx' :
+      contentType.includes('msword') ? '.doc' :
+      contentType.includes('epub') ? '.epub' :
+      contentType.includes('djvu') ? '.djvu' :
+      contentType.includes('zip') ? '.zip' :
+      (res.url.match(/\.(pdf|docx?|djvu|epub|zip|rar)(?:\?|$)/i)?.[0]?.replace(/\?$/, '') || '.pdf');
+    const safeTitle = String(title || 'bsma-book')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .trim()
+      .slice(0, 80) || 'bsma-book';
+    const hash = Buffer.from(cleanUrl).toString('hex').slice(-8);
+    fileName = `${safeTitle}_${hash}${ext}`;
+  } else {
+    fileName = fileName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
+  }
+
+  const outPath = path.join(cacheDir, fileName);
+  fs.writeFileSync(outPath, buf);
+  const openErr = await shell.openPath(outPath);
+  if (openErr) throw new Error(openErr);
+  return { opened: true, filePath: outPath };
+});
+
+ipcMain.handle('library:logout', async () => {
+  requireLicensed();
+  resetElibRuntimeSession();
+  clearElibVault();
+  return { connected: false, pn: '', categories: [] };
 });

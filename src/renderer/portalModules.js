@@ -102,22 +102,68 @@
     return `${hrs} ${ctx().t('durationHrs')}`;
   }
 
-  function formatSlotProfessors(prof) {
-    if (!prof) return '';
-    const arr = Array.isArray(prof) ? prof : [prof];
-    return arr
-      .map((p) => {
-        if (typeof p === 'string') return p;
-        if (p?.firstName || p?.lastName) return `${p.firstName || ''} ${p.lastName || ''}`.trim();
-        return pickText(p, '');
-      })
-      .filter(Boolean)
-      .join(', ');
+  function formatSlotProfessors(prof, slotData = null) {
+    const lang = ctx().state.lang === 'en' ? 'en' : 'ka';
+    const candidates = [];
+    if (prof) {
+      candidates.push(...(Array.isArray(prof) ? prof : [prof]));
+    }
+    if (Array.isArray(slotData?.meetings)) {
+      for (const m of slotData.meetings) {
+        if (m?.prof) candidates.push(m.prof);
+      }
+    }
+    const seen = new Set();
+    const out = [];
+    for (const p of candidates) {
+      let label = '';
+      if (typeof p === 'string') {
+        label = p.trim();
+      } else if (p && typeof p === 'object') {
+        if (lang === 'en' && p.nameEng && String(p.nameEng).trim()) {
+          label = String(p.nameEng).trim();
+        } else if (p.firstName || p.lastName) {
+          label = lang === 'en' && (p.firstNameEng || p.lastNameEng)
+            ? `${p.firstNameEng || p.firstName || ''} ${p.lastNameEng || p.lastName || ''}`.trim()
+            : `${p.firstName || ''} ${p.lastName || ''}`.trim();
+        } else {
+          label = pickText(p, '');
+        }
+      }
+      if (label && !seen.has(label.toLowerCase())) {
+        seen.add(label.toLowerCase());
+        out.push(label);
+      }
+    }
+    return out.join(', ');
+  }
+
+  function extractSlotZoomInfo(slot) {
+    const meetings = Array.isArray(slot?.data?.meetings) ? slot.data.meetings : [];
+    const directCandidates = [
+      slot?.data?.auditorium?.zoomLink,
+      slot?.item?.book?.link,
+    ];
+    let isLive = false;
+    let url = '';
+    for (const c of directCandidates) {
+      if (!url && isSafeHttpUrl(c)) url = c.trim();
+    }
+    for (const m of meetings) {
+      if (Number(m?.prof?.isZoomLive || 0) === 1) isLive = true;
+      if (!url && isSafeHttpUrl(m?.prof?.zoomLink)) url = m.prof.zoomLink.trim();
+      if (!url && isSafeHttpUrl(m?.auditorium?.zoomLink)) url = m.auditorium.zoomLink.trim();
+    }
+    return { url, isLive };
   }
 
   function extractCountVal(obj) {
     if (typeof obj === 'number') return obj;
     if (!obj || typeof obj !== 'object') return 0;
+    // Live BSMA unread endpoints return { result: 'yes', inbox: N, required: M }
+    if (obj.inbox !== undefined || obj.required !== undefined) {
+      return (Number(obj.inbox) || 0) + (Number(obj.required) || 0);
+    }
     const raw = obj.count ?? obj.unread ?? obj.data ?? obj.total ?? 0;
     return Number(raw) || 0;
   }
@@ -125,21 +171,153 @@
   function extractLmsUnread(lmsNotifObj) {
     if (!lmsNotifObj) return 0;
     if (typeof lmsNotifObj === 'number') return lmsNotifObj;
+    const notif = lmsNotifObj.notifications;
+    if (typeof notif === 'number') return notif;
+    if (Array.isArray(notif)) {
+      return notif.reduce((s, x) => s + (Number(x?.notifications || x?.count || 0) || (x ? 1 : 0)), 0);
+    }
+    if (notif && typeof notif === 'object') {
+      return Object.values(notif).reduce((s, x) => s + (Number(x?.notifications || x?.count || x || 0) || 0), 0);
+    }
     if (Array.isArray(lmsNotifObj.data)) {
       return lmsNotifObj.data.reduce((s, x) => s + (Number(x?.notifications || x?.count || 0) || (x?.id ? 1 : 0)), 0);
     }
     return extractCountVal(lmsNotifObj);
   }
 
-  // Global delegated click handler for safe external links (CSP compliant)
+  // Global delegated click handlers (CSP compliant)
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-ext-url]');
-    if (!btn) return;
-    const url = btn.getAttribute('data-ext-url');
-    if (isSafeHttpUrl(url)) {
-      window.bsma.openExternalUrl(url).catch((err) => ctx().showToast(err.message));
+    const elibOpenBtn = e.target.closest('[data-elib-open-url]');
+    if (elibOpenBtn) {
+      const url = elibOpenBtn.dataset.elibOpenUrl;
+      const title = elibOpenBtn.dataset.elibOpenTitle || 'BSMA Book';
+      if (!isSafeHttpUrl(url)) return;
+      elibOpenBtn.disabled = true;
+      window.bsma.openElibBook({ url, title })
+        .then(() => {
+          if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('pdfDownload');
+        })
+        .catch((err) => {
+          const { state, showToast } = ctx();
+          if (/expired|sign in/i.test(err.message)) {
+            state.portalCache.libAuth = { checked: true, connected: false, pn: '', categories: [] };
+            renderLibrary();
+          }
+          showToast(err.message);
+        })
+        .finally(() => {
+          elibOpenBtn.disabled = false;
+        });
+      return;
+    }
+
+    const extBtn = e.target.closest('[data-ext-url]');
+    if (extBtn) {
+      const url = extBtn.getAttribute('data-ext-url');
+      if (isSafeHttpUrl(url)) {
+        if (extBtn.closest('.lib-book-card') && typeof bsmaAudio !== 'undefined') {
+          bsmaAudio.play('libraryOpen');
+        }
+        window.bsma.openExternalUrl(url).catch((err) => ctx().showToast(err.message));
+      }
+      return;
+    }
+
+    const fileBtn = e.target.closest('[data-file-url]');
+    if (fileBtn) {
+      const url = fileBtn.dataset.fileUrl;
+      const suggestedName = fileBtn.dataset.fileName || 'bsma-file';
+      const openAfter = fileBtn.dataset.fileOpen === '1';
+      if (!isSafeHttpUrl(url)) return;
+      fileBtn.disabled = true;
+      window.bsma.downloadExternalFile({ url, suggestedName, openAfter })
+        .then((res) => {
+          if (res?.saved) {
+            if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('pdfDownload');
+            ctx().showToast(`✓ ${suggestedName}`);
+          }
+        })
+        .catch(async (err) => {
+          if (!(await ctx().handleApiError(err))) ctx().showToast(err.message);
+        })
+        .finally(() => {
+          fileBtn.disabled = false;
+        });
+      return;
+    }
+
+    // Close sync health popover when clicking outside
+    const popover = document.getElementById('sync-health-popover');
+    const pill = document.getElementById('sync-health-pill');
+    if (popover && pill && !popover.classList.contains('hidden')) {
+      if (!e.target.closest('.sync-health-wrap')) {
+        popover.classList.add('hidden');
+        pill.setAttribute('aria-expanded', 'false');
+      }
     }
   });
+
+  // ============================================================================
+  // SYNC HEALTH DIAGNOSTICS CHIP & POPOVER
+  // ============================================================================
+  let syncHealthBound = false;
+  function renderSyncHealthChip() {
+    const { state, t, escapeHtml } = ctx();
+    const pill = document.getElementById('sync-health-pill');
+    const popover = document.getElementById('sync-health-popover');
+    if (!pill || !popover) return;
+
+    const health = state.data?.syncHealth;
+    if (!health || typeof health !== 'object') {
+      pill.classList.add('hidden');
+      popover.classList.add('hidden');
+      return;
+    }
+
+    if (!syncHealthBound) {
+      syncHealthBound = true;
+      pill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = !popover.classList.contains('hidden');
+        popover.classList.toggle('hidden', isOpen);
+        pill.setAttribute('aria-expanded', String(!isOpen));
+      });
+    }
+
+    const entries = Object.entries(health).filter(([, v]) => v && typeof v === 'object');
+    const total = entries.length;
+    const okCount = entries.filter(([, v]) => v.ok).length;
+    const warnCount = total - okCount;
+    const hasHardError = entries.some(([, v]) => !v.ok && !v.unavailable);
+
+    pill.classList.remove('hidden', 'is-warn', 'is-err');
+    if (warnCount > 0) pill.classList.add(hasHardError ? 'is-err' : 'is-warn');
+    pill.textContent = warnCount === 0
+      ? `${t('syncHealthOk', { ok: okCount, total })}`
+      : `${t('syncHealthPartial', { ok: okCount, total, warn: warnCount })}`;
+
+    const duration = Number(state.data?.syncDurationMs || 0);
+    popover.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <strong style="font-size:12.5px;">${escapeHtml(t('syncHealthTitle'))}</strong>
+        ${duration ? `<span class="muted small">${escapeHtml(t('syncHealthDuration', { ms: duration }))}</span>` : ''}
+      </div>
+      ${entries.map(([key, info]) => {
+        const labelKey = 'health' + key.charAt(0).toUpperCase() + key.slice(1);
+        const label = window.I18N.en[labelKey] ? t(labelKey) : key;
+        const badgeCls = info.ok ? 'badge-green' : (info.unavailable ? 'badge-amber' : 'badge-red');
+        const statusTxt = info.ok
+          ? (info.cached ? `${t('syncHealthCached')}` : `${info.ms ?? 0}ms`)
+          : (info.unavailable ? t('syncHealthUnavailable') : t('syncHealthError'));
+        return `
+          <div class="sync-health-row" title="${escapeHtml(info.error || '')}">
+            <span>${escapeHtml(label)}</span>
+            <span class="badge ${badgeCls}">${escapeHtml(statusTxt)}</span>
+          </div>
+        `;
+      }).join('')}
+    `;
+  }
 
   // ============================================================================
   // A. OVERVIEW PORTAL ALERTS, UNREAD BADGES & TODAY'S CLASSES / ZOOM
@@ -184,42 +362,42 @@
       if (pulse.mandatoryEvents?.result === 'yes' && mandatoryNotSeen.length > 0) {
         pills.push(`
           <button type="button" class="portal-alert-pill is-warn" data-jump-tab="inbox" data-jump-sub="calendar">
-            📅 ${escapeHtml(t('mandatoryEventWarn', { n: mandatoryNotSeen.length }))}
+            ${escapeHtml(t('mandatoryEventWarn', { n: mandatoryNotSeen.length }))}
           </button>
         `);
       }
       if (pulse.stipendiaInfo?.result === true) {
         pills.push(`
           <button type="button" class="portal-alert-pill is-warn" data-jump-tab="services" data-jump-sub="finances">
-            🎓 ${escapeHtml(t('stipendiaAlertWarn'))}
+            ${escapeHtml(t('stipendiaAlertWarn'))}
           </button>
         `);
       }
       if (notifCount > 0) {
         pills.push(`
           <button type="button" class="portal-alert-pill is-info" data-jump-tab="inbox" data-jump-sub="notifications">
-            🔔 ${escapeHtml(t('unreadNotifChip', { n: notifCount }))}
+            ${escapeHtml(t('unreadNotifChip', { n: notifCount }))}
           </button>
         `);
       }
       if (taskCount > 0) {
         pills.push(`
           <button type="button" class="portal-alert-pill is-info" data-jump-tab="inbox" data-jump-sub="tasks">
-            📝 ${escapeHtml(t('unreadTaskChip', { n: taskCount }))}
+            ${escapeHtml(t('unreadTaskChip', { n: taskCount }))}
           </button>
         `);
       }
       if (lmsCount > 0) {
         pills.push(`
           <button type="button" class="portal-alert-pill is-info" data-jump-tab="lms">
-            📚 ${escapeHtml(t('unreadLmsChip', { n: lmsCount }))}
+            ${escapeHtml(t('unreadLmsChip', { n: lmsCount }))}
           </button>
         `);
       }
       if (elCount > 0) {
         pills.push(`
           <button type="button" class="portal-alert-pill is-info" data-jump-tab="schedule">
-            💻 E-Learning: ${elCount}
+            E-Learning: ${elCount}
           </button>
         `);
       }
@@ -266,16 +444,21 @@
               const isLive = nowMinutes >= startMin && nowMinutes <= startMin + dur;
               const subject = pickText(slot?.item?.book, t('navSchedule'));
               const room = pickText(slot?.data?.auditorium?.name, '—');
-              const prof = formatSlotProfessors(slot?.prof);
+              const prof = formatSlotProfessors(slot?.prof, slot?.data);
+              const zoom = extractSlotZoomInfo(slot);
               const typeBadge = getSlotTypeLabel(slot?.type);
               return `
                 <div class="today-class-row ${isLive ? 'today-class-live' : ''}">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                     <strong>${pad2(slot?.data?.h)}:${pad2(slot?.data?.m)}</strong>
-                    <span class="badge ${isLive ? 'badge-green' : 'badge-blue'}">${escapeHtml(isLive ? t('happeningNow') : typeBadge)}</span>
+                    <span style="display:inline-flex;gap:4px;align-items:center;">
+                      ${zoom.isLive ? `<span class="badge zoom-live-badge">${escapeHtml(t('zoomLiveBadge'))}</span>` : ''}
+                      <span class="badge ${isLive ? 'badge-green' : 'badge-blue'}">${escapeHtml(isLive ? t('happeningNow') : typeBadge)}</span>
+                    </span>
                   </div>
                   <div class="row-title" style="margin-top:4px;font-size:13px;">${escapeHtml(subject)}</div>
-                  <div class="row-sub" style="margin-top:2px;">${escapeHtml(t('roomLabel'))}: ${escapeHtml(room)}${prof ? ` • ${escapeHtml(prof)}` : ''}</div>
+                  <div class="row-sub" style="margin-top:2px;"><span class="room-tag">${escapeHtml(t('roomLabel'))} · ${escapeHtml(room)}</span>${prof ? ` • ${escapeHtml(prof)}` : ''}</div>
+                  ${zoom.url ? `<button type="button" class="inline-ext-link" style="text-align:left;font-size:11.5px;margin-top:4px;" data-ext-url="${escapeHtml(zoom.url)}">↗ ${escapeHtml(t('openZoomBtn'))}</button>` : ''}
                 </div>
               `;
             }).join('')}
@@ -288,8 +471,8 @@
               const url = z?.link || z?.url || z?.join_url || z?.zoomLink || '';
               const label = pickText(z?.name || z?.title || z?.subject || z?.book, t('openZoomBtn'));
               return isSafeHttpUrl(url)
-                ? `<button type="button" class="zoom-link-chip" data-ext-url="${escapeHtml(url)}">🎥 ${escapeHtml(label)}</button>`
-                : `<span class="badge badge-blue">🎥 ${escapeHtml(label)}</span>`;
+                ? `<button type="button" class="zoom-link-chip" data-ext-url="${escapeHtml(url)}">↗ ${escapeHtml(label)}</button>`
+                : `<span class="badge badge-blue">↗ ${escapeHtml(label)}</span>`;
             }).join('')}
           </div>`
         : '';
@@ -297,7 +480,7 @@
       todayCard.innerHTML = `
         <div class="card-header wrap-header" style="margin-bottom:4px;">
           <div>
-            <h3 style="margin:0;">${escapeHtml(t('todayClassesTitle'))}</h3>
+            <h3 class="watch-title"><span class="watch">${escapeHtml(t('onWatch'))}</span>${escapeHtml(t('todayClassesTitle'))}</h3>
           </div>
           <button id="overview-open-schedule-btn" type="button" class="btn-ghost btn-sm">${escapeHtml(t('navSchedule'))} →</button>
         </div>
@@ -307,23 +490,130 @@
       todayCard.classList.remove('hidden');
       document.getElementById('overview-open-schedule-btn')?.addEventListener('click', () => switchTab('schedule'));
     }
+
+    renderOverviewAcademyNews();
+  }
+
+  async function renderOverviewAcademyNews() {
+    const { state, t, escapeHtml, switchTab } = ctx();
+    const card = document.getElementById('overview-news-card');
+    if (!card || !window.bsma?.getAcademyNews) return;
+    const epoch = state.sessionEpoch;
+    const lang = state.lang === 'ka' ? 'ka' : 'en';
+
+    let newsPayload = state.portalCache[`academyNews:${lang}:3`];
+    if (!newsPayload) {
+      try {
+        newsPayload = await window.bsma.getAcademyNews({ lang, limit: 3 });
+        if (epoch !== state.sessionEpoch || state.lang !== lang) return;
+        state.portalCache[`academyNews:${lang}:3`] = newsPayload;
+      } catch {
+        card.classList.add('hidden');
+        return;
+      }
+    }
+
+    const items = Array.isArray(newsPayload?.items) ? newsPayload.items.slice(0, 3) : [];
+    if (items.length === 0) {
+      card.classList.add('hidden');
+      return;
+    }
+
+    card.innerHTML = `
+      <div class="card-header wrap-header" style="margin-bottom:10px;">
+        <div>
+          <h3 style="margin:0;">${escapeHtml(t('academyNewsTitle'))}</h3>
+          <div class="muted small">${escapeHtml(t('academyNewsOverviewSub'))}</div>
+        </div>
+        <button id="overview-open-news-btn" type="button" class="btn-ghost btn-sm">${escapeHtml(t('viewAllNewsBtn'))} →</button>
+      </div>
+      <div class="news-preview-grid">
+        ${items.map((item) => `
+          <button type="button" class="news-preview-item" data-ext-url="${escapeHtml(item.url)}">
+            ${item.imageUrl ? `<div class="news-thumb-wrap"><img class="news-thumb" src="${escapeHtml(item.imageUrl)}" alt="" loading="lazy" /></div>` : ''}
+            <div class="news-preview-body">
+              <div class="news-meta-row">
+                <span class="badge badge-blue">${escapeHtml(item.date || 'BSMA')}</span>
+                <span class="muted small">↗ bsma.edu.ge</span>
+              </div>
+              <div class="news-item-title">${escapeHtml(item.title)}</div>
+              ${item.excerpt ? `<div class="muted small news-item-excerpt">${escapeHtml(item.excerpt)}</div>` : ''}
+            </div>
+          </button>
+        `).join('')}
+      </div>
+    `;
+    card.classList.remove('hidden');
+    document.getElementById('overview-open-news-btn')?.addEventListener('click', () => {
+      state.portalCache.inboxSubtab = 'news';
+      switchTab('inbox');
+    });
   }
 
   function checkUnreadDeltaNotifications(data) {
     const { state, t } = ctx();
     const pulse = data?.portalPulse;
-    if (!pulse) return;
+    if (!pulse) return { notifDelta: 0, taskDelta: 0, lmsDelta: 0 };
     const notif = extractCountVal(pulse.unreadNotifications) + extractCountVal(pulse.unreadUserNotifications);
     const tasks = extractCountVal(pulse.unreadTasks);
+    const lms = extractLmsUnread(pulse.lmsNotifications);
     const prev = state.prevUnreadCounts;
-    state.prevUnreadCounts = { notif, tasks };
-    if (!prev) return;
+    state.prevUnreadCounts = { notif, tasks, lms };
+    if (!prev) return { notifDelta: 0, taskDelta: 0, lmsDelta: 0 };
+
+    const notifDelta = Math.max(0, notif - (prev.notif || 0));
+    const taskDelta = Math.max(0, tasks - (prev.tasks || 0));
+    const lmsDelta = Math.max(0, lms - (prev.lms || 0));
 
     const lines = [];
-    if (notif > prev.notif) lines.push(t('unreadNotifChip', { n: notif }));
-    if (tasks > prev.tasks) lines.push(t('unreadTaskChip', { n: tasks }));
+    if (notifDelta > 0) lines.push(t('unreadNotifChip', { n: notif }));
+    if (taskDelta > 0) lines.push(t('unreadTaskChip', { n: tasks }));
+    if (lmsDelta > 0) lines.push(t('unreadLmsChip', { n: lms }));
     if (lines.length > 0) {
+      if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('inboxDrop');
       window.bsma.notify('BSMA Portal', lines.join(' • '));
+    }
+    return { notifDelta, taskDelta, lmsDelta };
+  }
+
+  // 15-Minute Pre-Class Desktop Reminder (with 1-click Zoom launch)
+  const remindedClassKeys = new Set();
+  function checkUpcomingClassReminders() {
+    const { state, t, showToast } = ctx();
+    if (!state.data?.portalPulse?.timetable) return;
+    if (state.appSettings && state.appSettings.classReminders === false) return;
+
+    const now = new Date();
+    const dayStr = now.toISOString().slice(0, 10);
+    const jsDay = now.getDay();
+    const monZeroIdx = (jsDay + 6) % 7;
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+
+    const todaySlots = getDayClassesFromTimetable(state.data.portalPulse.timetable, monZeroIdx, jsDay);
+    for (const slot of todaySlots) {
+      const h = Number(slot?.data?.h);
+      const m = Number(slot?.data?.m || 0);
+      if (!Number.isFinite(h)) continue;
+      const startMin = h * 60 + m;
+      const diff = startMin - nowMin;
+      if (diff >= 1 && diff <= 15) {
+        const subject = pickText(slot?.item?.book, t('navSchedule'));
+        const room = pickText(slot?.data?.auditorium?.name, '');
+        const key = `${state.username || 'u'}:${dayStr}:${h}:${m}:${subject}`;
+        if (remindedClassKeys.has(key)) continue;
+        remindedClassKeys.add(key);
+
+        const zoom = extractSlotZoomInfo(slot);
+        const timeText = `${pad2(h)}:${pad2(m)}`;
+        const title = t('classReminderTitle', { subject, min: diff });
+        const body = zoom.url
+          ? t('classReminderZoomBody', { time: timeText, room: room || 'Online' })
+          : t('classReminderRoomBody', { time: timeText, room: room || 'BSMA' });
+
+        if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('newMark');
+        window.bsma.notifyClassReminder?.({ title, body, zoomUrl: zoom.url || '' });
+        showToast(`⏰ ${title}`);
+      }
     }
   }
 
@@ -418,14 +708,14 @@
     }
 
     if (state.portalCache.scheduleLoadedKey !== cacheKey || !state.portalCache.zoomData) {
-      grid.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+      grid.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
       try {
         const [ttRes, zoomRes] = await Promise.all([
           state.portalCache.scheduleLoadedKey === cacheKey
             ? Promise.resolve(state.portalCache.timetableData)
             : window.bsma.getTimetable({
                 studentId,
-                eduId: state.portalCache.schedEduId || null,
+                eduId: state.portalCache.schedEduId || state.data?.eduId || null,
                 groupId: state.portalCache.schedGroupId || null,
                 weekOffset,
               }),
@@ -475,8 +765,8 @@
             const label = pickText(z?.name || z?.title || z?.subject || z?.book, t('openZoomBtn'));
             const meta = [z?.time, pickText(z?.prof, '')].filter(Boolean).join(' • ');
             return isSafeHttpUrl(url)
-              ? `<button type="button" class="zoom-link-chip" data-ext-url="${escapeHtml(url)}">🎥 ${escapeHtml(label)}${meta ? ` (${escapeHtml(meta)})` : ''}</button>`
-              : `<span class="badge badge-blue">🎥 ${escapeHtml(label)}</span>`;
+              ? `<button type="button" class="zoom-link-chip" data-ext-url="${escapeHtml(url)}">↗ ${escapeHtml(label)}${meta ? ` (${escapeHtml(meta)})` : ''}</button>`
+              : `<span class="badge badge-blue">↗ ${escapeHtml(label)}</span>`;
           }).join('')}
         </div>`
       : `<div class="muted small" style="margin-top:6px;">${escapeHtml(t('noZoomLinks'))}</div>`;
@@ -513,7 +803,9 @@
     });
 
     // Weekly Timetable Columns (Mon..Sat, plus Sun if classes exist)
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const clock = new Date();
+    const todayIso = [clock.getFullYear(), pad2(clock.getMonth() + 1), pad2(clock.getDate())].join('-');
+    const now = clock.getHours() * 60 + clock.getMinutes();
     const colIndices = [0, 1, 2, 3, 4, 5];
     const sunClasses = getDayClassesFromTimetable(tt, 6, 0);
     if (sunClasses.length > 0) colIndices.push(6);
@@ -526,24 +818,30 @@
       const dayTitle = state.lang === 'en' ? EN_DAYS[idx] : (dayMeta.day || EN_DAYS[idx]);
       const isToday = dayMeta.date === todayIso;
 
+      const start = slot => Number(slot.data?.h) * 60 + Number(slot.data?.m || 0);
+      const next = isToday ? slots.find(slot => start(slot) >= now) : null;
       const slotsHtml = slots.length
         ? slots.map((slot) => {
             const typeCls = slot?.type === 'seminar' ? 'type-seminar' : (slot?.type === 'laboratory' || slot?.type === 'lab') ? 'type-lab' : '';
             const subjName = pickText(slot?.item?.book, t('navSchedule'));
-            const prof = formatSlotProfessors(slot?.prof);
+            const prof = formatSlotProfessors(slot?.prof, slot?.data);
             const room = pickText(slot?.data?.auditorium?.name, '—');
             const dur = formatDurationHours(slot?.data?.duration);
-            const bookUrl = slot?.item?.book?.link;
+            const zoom = extractSlotZoomInfo(slot);
             return `
-              <div class="class-slot-card ${typeCls}">
+              <div class="class-slot-card ${typeCls} ${slot === next ? 'next-class' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                   <strong>${pad2(slot?.data?.h)}:${pad2(slot?.data?.m)}</strong>
-                  <span class="badge badge-blue">${escapeHtml(getSlotTypeLabel(slot?.type))}</span>
+                  <span style="display:inline-flex;gap:4px;align-items:center;">
+                    ${zoom.isLive ? `<span class="badge zoom-live-badge">${escapeHtml(t('zoomLiveBadge'))}</span>` : ''}
+                    <span class="badge badge-blue">${escapeHtml(getSlotTypeLabel(slot?.type))}</span>
+                  </span>
                 </div>
+                ${slot === next ? `<span class="watch">${escapeHtml(t('nextSlot'))}</span>` : ''}
                 <div class="row-title" style="font-size:13px;">${escapeHtml(subjName)}</div>
-                <div class="row-sub">${escapeHtml(t('roomLabel'))}: ${escapeHtml(room)}${dur ? ` • ${escapeHtml(dur)}` : ''}</div>
+                <div class="row-sub"><span class="room-tag">${escapeHtml(t('roomLabel'))} · ${escapeHtml(room)}</span>${dur ? ` • ${escapeHtml(dur)}` : ''}</div>
                 ${prof ? `<div class="muted small">${escapeHtml(prof)}</div>` : ''}
-                ${isSafeHttpUrl(bookUrl) ? `<button type="button" class="inline-ext-link" style="text-align:left;font-size:11.5px;margin-top:2px;" data-ext-url="${escapeHtml(bookUrl)}">🔗 ${escapeHtml(t('openZoomBtn'))}</button>` : ''}
+                ${zoom.url ? `<button type="button" class="inline-ext-link" style="text-align:left;font-size:11.5px;margin-top:2px;" data-ext-url="${escapeHtml(zoom.url)}">↗ ${escapeHtml(t('openZoomBtn'))}</button>` : ''}
               </div>
             `;
           }).join('')
@@ -564,6 +862,17 @@
   // ============================================================================
   // C. INTERACTIVE EXAMS (#tab-exams)
   // ============================================================================
+  // Date-only picks stay highlighted through the end of the local exam day.
+  function examSignal(pick) {
+    const raw = String(typeof pick === 'string' ? pick : pick?.date || pick?.examDate || '');
+    const iso = /^(\d{4})-(\d\d)-(\d\d)/.exec(raw);
+    const local = /^(\d\d)[./](\d\d)[./](\d{4})/.exec(raw);
+    if (!iso && !local) return '';
+    const [, y, m, d] = iso || [null, local[3], local[2], local[1]];
+    const delta = new Date(+y, +m - 1, +d, 23, 59, 59).getTime() - Date.now();
+    return delta < 0 ? 'elapsed' : delta < 86400000 ? 'imminent' : delta < 259200000 ? 'approaching' : '';
+  }
+
   function formatExamPick(pick) {
     if (!pick) return '';
     if (typeof pick === 'string') return pick;
@@ -580,7 +889,7 @@
     const epoch = state.sessionEpoch;
     state.examType = Number(examType || 3);
     const listEl = document.getElementById('exams-list');
-    if (listEl) listEl.innerHTML = `<div class="muted">${ctx().escapeHtml(ctx().t('loadingDetails'))}</div>`;
+    if (listEl) listEl.innerHTML = `<div class="muted sonar">${ctx().escapeHtml(ctx().t('loadingDetails'))}</div>`;
     try {
       const fresh = await window.bsma.getExams({ examType: state.examType });
       if (epoch !== state.sessionEpoch || !state.data) return;
@@ -646,7 +955,7 @@
               const free = sl.freeSeats ?? sl.available ?? sl.seats ?? null;
               const pickedThis = pick && String(pick.scheduleId || pick.id || '') === String(sid);
               return `
-                <div class="exam-slot-pill">
+                <div class="exam-slot-pill ${examSignal(sl)}">
                   <div>
                     <strong>${escapeHtml(`${dateStr} ${timeStr}`.trim() || 'Slot')}</strong>
                     ${room ? `<span class="muted small"> • ${escapeHtml(room)}</span>` : ''}
@@ -662,7 +971,7 @@
         : `<div class="row-sub" style="margin-top:4px;">${escapeHtml(slots.length > 0 ? t('openSlotsAvailable', { n: slots.length }) : t('noOpenSlots'))}</div>`;
 
       return `
-        <div class="card">
+        <div class="card exam-card ${examSignal(pick)}">
           <div class="subject-top">
             <div class="row-title">${escapeHtml(pickText(subj.name || subj, 'Subject'))}</div>
             <span class="badge ${subj.admitted ? 'badge-green' : 'badge-red'}">
@@ -764,7 +1073,7 @@
     if (!coursesGrid || !detailPanel) return;
 
     if (!state.portalCache.lmsLoaded) {
-      coursesGrid.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+      coursesGrid.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
       detailPanel.classList.add('hidden');
       try {
         const res = await window.bsma.getLmsGroupsAndCourses({
@@ -776,7 +1085,7 @@
         state.portalCache.lmsLoaded = true;
         if (res.selectedGroup) {
           state.portalCache.lmsRegGroupId = res.selectedGroup.id;
-          state.portalCache.lmsLearningYear = res.selectedGroup.learningYear;
+          state.portalCache.lmsLearningYear = res.selectedGroup.year || res.selectedGroup.learningYear || '';
         }
       } catch (err) {
         if (epoch !== state.sessionEpoch) return;
@@ -790,8 +1099,10 @@
     if (groupSelect) {
       groupSelect.innerHTML = lmsData.groups.map((g) => {
         const isSel = String(g.id) === String(state.portalCache.lmsRegGroupId || lmsData.selectedGroup?.id || '');
-        const label = pickText(g.name || g, `${g.learningYear || ''} #${g.id}`);
-        return `<option value="${escapeHtml(g.id)}" data-year="${escapeHtml(g.learningYear || '')}" ${isSel ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+        const yearStr = g.seasonYear || g.year || g.learningYear || '';
+        const seasonStr = g.comment || g.season || '';
+        const label = pickText(g.name, [yearStr, seasonStr].filter(Boolean).join(' — ') || `#${g.id}`);
+        return `<option value="${escapeHtml(g.id)}" data-year="${escapeHtml(g.year || g.learningYear || '')}" ${isSel ? 'selected' : ''}>${escapeHtml(label)}</option>`;
       }).join('');
     }
 
@@ -883,7 +1194,7 @@
     state.portalCache.lmsContentByGroup = state.portalCache.lmsContentByGroup || {};
     const key = `${selected.courseId}:${selected.groupId}`;
     if (!state.portalCache.lmsContentByGroup[key]) {
-      bodyEl.innerHTML = `<div class="muted">${escapeHtml(t('loadingDetails'))}</div>`;
+      bodyEl.innerHTML = `<div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div>`;
       try {
         const content = await window.bsma.getLmsCourseContent({
           courseId: selected.courseId,
@@ -995,23 +1306,6 @@
       }
     }
 
-    bodyEl.querySelectorAll('[data-file-url]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const url = btn.dataset.fileUrl;
-        const suggestedName = btn.dataset.fileName;
-        const openAfter = btn.dataset.fileOpen === '1';
-        btn.disabled = true;
-        try {
-          const res = await window.bsma.downloadExternalFile({ url, suggestedName, openAfter });
-          if (res?.saved) showToast(`✓ ${suggestedName}`);
-        } catch (err) {
-          if (!(await handleApiError(err))) showToast(err.message);
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-
     bodyEl.querySelectorAll('[data-ann-comment-form]').forEach((form) => {
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1048,6 +1342,7 @@
       { id: 'notifications', label: t('subNotifications') },
       { id: 'tasks', label: t('subTasks') },
       { id: 'calendar', label: t('subCalendar') },
+      { id: 'news', label: t('subAcademyNews') },
     ].map((tb) => `
       <button type="button" class="subtab-btn ${sub === tb.id ? 'active' : ''}" data-inbox-sub="${tb.id}">${escapeHtml(tb.label)}</button>
     `).join('');
@@ -1111,7 +1406,7 @@
       const page = Number(state.portalCache.notifPage || 1);
       const q = String(state.portalCache.notifQuery || '');
       if (!state.portalCache.notifData) {
-        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
         try {
           const res = await window.bsma.getNotifications({ page, limit: 20, text: q, date: '' });
           if (epoch !== state.sessionEpoch) return;
@@ -1179,7 +1474,7 @@
               item.read_at = r?.result || new Date().toISOString();
               if (state.data?.portalPulse?.unreadNotifications) {
                 const cur = extractCountVal(state.data.portalPulse.unreadNotifications);
-                state.data.portalPulse.unreadNotifications = { count: Math.max(0, cur - 1) };
+                state.data.portalPulse.unreadNotifications = { inbox: Math.max(0, cur - 1), required: 0 };
               }
               renderOverviewExtras();
             } catch {
@@ -1191,7 +1486,7 @@
       });
     } else if (sub === 'tasks') {
       if (!state.portalCache.tasksData) {
-        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
         try {
           const res = await window.bsma.getTasks({ page: 1, limit: 25, filter: {} });
           if (epoch !== state.sessionEpoch) return;
@@ -1204,14 +1499,17 @@
         }
       }
 
+      const tasksUnavailable = Boolean(state.portalCache.tasksData?.unavailable);
       const items = Array.isArray(state.portalCache.tasksData?.data) ? state.portalCache.tasksData.data : [];
       contentEl.innerHTML = `
         <div class="card glass-panel">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
             <h3 style="margin:0;">${escapeHtml(t('subTasks'))}</h3>
-            <button id="tasks-mark-read-btn" type="button" class="btn-ghost btn-sm">${escapeHtml(t('markTasksReadBtn'))}</button>
+            ${tasksUnavailable ? '' : `<button id="tasks-mark-read-btn" type="button" class="btn-ghost btn-sm">${escapeHtml(t('markTasksReadBtn'))}</button>`}
           </div>
-          ${items.length === 0 ? `<div class="muted">${escapeHtml(t('noTasks'))}</div>` : items.map((tk) => `
+          ${tasksUnavailable
+            ? `<div class="info-banner">${escapeHtml(t('tasksUnavailableNotice'))}</div>`
+            : (items.length === 0 ? `<div class="muted">${escapeHtml(t('noTasks'))}</div>` : items.map((tk) => `
             <div class="lms-assignment-row">
               <div style="display:flex;justify-content:space-between;gap:8px;">
                 <strong>${escapeHtml(pickText(tk.title || tk.listName || tk, 'Task'))}</strong>
@@ -1219,13 +1517,13 @@
               </div>
               <div class="muted small" style="margin-top:6px;">${safeRichTextHtml(tk.text || tk.description || '')}</div>
             </div>
-          `).join('')}
+          `).join(''))}
         </div>
       `;
       document.getElementById('tasks-mark-read-btn')?.addEventListener('click', async () => {
         try {
           await window.bsma.markTasksRead();
-          if (state.data?.portalPulse) state.data.portalPulse.unreadTasks = { count: 0 };
+          if (state.data?.portalPulse) state.data.portalPulse.unreadTasks = { inbox: 0, required: 0 };
           renderOverviewExtras();
           showToast('✓ ' + t('markTasksReadBtn'));
         } catch (err) {
@@ -1236,7 +1534,7 @@
       // Official Calendar
       const weekOffset = Number(state.portalCache.calWeekOffset || 0);
       if (!state.portalCache.calData || state.portalCache.calLoadedOffset !== weekOffset) {
-        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
         try {
           const res = await window.bsma.getCalendar({ weekOffset, page: 1, limit: 25 });
           if (epoch !== state.sessionEpoch) return;
@@ -1293,15 +1591,41 @@
         </div>
         <div class="card glass-panel">
           <h3>${escapeHtml(t('calendarEventsList'))}</h3>
-          ${nativeList.length === 0 ? `<div class="muted small">${escapeHtml(t('noCalendarEvents'))}</div>` : nativeList.map((ev) => `
-            <div class="lms-assignment-row">
-              <div style="display:flex;justify-content:space-between;gap:8px;">
-                <strong>${escapeHtml(pickText(ev.title || ev.name || ev, 'Event'))}</strong>
-                <span class="muted small">${escapeHtml(ev.startDate || ev.date || ev.created_at || '')}</span>
+          ${nativeList.length === 0 ? `<div class="muted small">${escapeHtml(t('noCalendarEvents'))}</div>` : nativeList.map((ev) => {
+            const files = Array.isArray(ev.files) ? ev.files.filter((f) => isSafeHttpUrl(f?.address || f?.url || '')) : [];
+            const isUnseen = ev.seen === 0 || ev.seen === false;
+            const dateStr = [ev.startDate || ev.date || ev.created_at || '', ev.time ? String(ev.time).slice(0, 5) : ''].filter(Boolean).join(' ');
+            const filesHtml = files.length
+              ? `<div class="cal-file-chips">
+                  ${files.map((f) => {
+                    const url = f.address || f.url;
+                    let fname = f.originalName || f.fileName || 'attachment';
+                    try { fname = decodeURIComponent(fname); } catch { /* keep raw */ }
+                    return `
+                      <span class="badge badge-muted" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px;">
+                        <span>📎 ${escapeHtml(fname)}</span>
+                        <button type="button" class="btn-ghost btn-xs" data-file-url="${escapeHtml(url)}" data-file-name="${escapeHtml(fname)}" data-file-open="1">${escapeHtml(t('lmsOpenFile'))}</button>
+                        <button type="button" class="btn-ghost btn-xs" data-file-url="${escapeHtml(url)}" data-file-name="${escapeHtml(fname)}" data-file-open="0">${escapeHtml(t('lmsDownloadFile'))}</button>
+                      </span>
+                    `;
+                  }).join('')}
+                </div>`
+              : '';
+            return `
+              <div class="lms-assignment-row">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong>${escapeHtml(pickText(ev.title || ev.name || ev, 'Event'))}</strong>
+                    ${Number(ev.mandatory) === 1 ? `<span class="badge badge-amber">${escapeHtml(t('calMandatoryBadge'))}</span>` : ''}
+                    ${isUnseen ? `<span class="badge badge-blue">${escapeHtml(t('calUnreadBadge'))}</span>` : ''}
+                  </div>
+                  <span class="muted small">${escapeHtml(dateStr)}${ev.authorName ? ` • ${escapeHtml(ev.authorName)}` : ''}</span>
+                </div>
+                ${ev.description || ev.text ? `<div class="muted small" style="margin-top:6px;">${safeRichTextHtml(ev.description || ev.text)}</div>` : ''}
+                ${filesHtml}
               </div>
-              ${ev.description || ev.text ? `<div class="muted small" style="margin-top:6px;">${safeRichTextHtml(ev.description || ev.text)}</div>` : ''}
-            </div>
-          `).join('')}
+            `;
+          }).join('')}
         </div>
       `;
 
@@ -1316,6 +1640,76 @@
       document.getElementById('cal-next-btn')?.addEventListener('click', () => {
         state.portalCache.calWeekOffset = weekOffset + 1;
         renderInbox();
+      });
+      return;
+    }
+
+    if (sub === 'news') {
+      const lang = state.lang === 'ka' ? 'ka' : 'en';
+      const cacheKey = `academyNews:${lang}:12`;
+      if (!state.portalCache[cacheKey]) {
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
+        try {
+          const res = await window.bsma.getAcademyNews({ lang, limit: 12 });
+          if (epoch !== state.sessionEpoch) return;
+          state.portalCache[cacheKey] = res || { items: [] };
+        } catch (err) {
+          if (epoch !== state.sessionEpoch) return;
+          contentEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+          return;
+        }
+      }
+
+      const payload = state.portalCache[cacheKey] || { items: [] };
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      contentEl.innerHTML = `
+        <div class="card glass-panel">
+          <div class="card-header wrap-header" style="margin-bottom:14px;">
+            <div>
+              <h3 style="margin:0;">${escapeHtml(t('academyNewsTitle'))}</h3>
+              <div class="muted small">${escapeHtml(t('academyNewsSub'))}</div>
+            </div>
+            <div class="inline-controls">
+              <button id="academy-news-refresh-btn" type="button" class="btn-ghost btn-sm">${escapeHtml(t('refreshBtn'))}</button>
+              <button type="button" class="btn-primary btn-sm" data-ext-url="https://bsma.edu.ge/news">↗ bsma.edu.ge</button>
+            </div>
+          </div>
+          ${items.length === 0 ? `<div class="muted">${escapeHtml(t('noAcademyNews'))}</div>` : `
+            <div class="news-feed-grid">
+              ${items.map((item) => `
+                <article class="news-feed-card">
+                  ${item.imageUrl ? `<div class="news-feed-thumb-wrap"><img class="news-thumb" src="${escapeHtml(item.imageUrl)}" alt="" loading="lazy" /></div>` : ''}
+                  <div class="news-feed-body">
+                    <div class="news-meta-row">
+                      <span class="badge badge-blue">${escapeHtml(item.date || 'BSMA')}</span>
+                      ${item.isMain ? `<span class="badge badge-amber">${escapeHtml(t('featuredBadge'))}</span>` : ''}
+                    </div>
+                    <h4 class="news-feed-title">${escapeHtml(item.title)}</h4>
+                    ${item.excerpt ? `<p class="muted small news-feed-excerpt">${escapeHtml(item.excerpt)}</p>` : ''}
+                    <div style="margin-top:auto;padding-top:8px;">
+                      <button type="button" class="inline-ext-link" data-ext-url="${escapeHtml(item.url)}">↗ ${escapeHtml(t('readOnBsmaBtn'))}</button>
+                    </div>
+                  </div>
+                </article>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+
+      document.getElementById('academy-news-refresh-btn')?.addEventListener('click', async () => {
+        delete state.portalCache[cacheKey];
+        delete state.portalCache[`academyNews:${lang}:3`];
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
+        try {
+          const res = await window.bsma.getAcademyNews({ lang, limit: 12, forceRefresh: true });
+          if (epoch !== state.sessionEpoch) return;
+          state.portalCache[cacheKey] = res || { items: [] };
+          renderInbox();
+        } catch (err) {
+          if (epoch !== state.sessionEpoch) return;
+          contentEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+        }
       });
     }
   }
@@ -1349,10 +1743,11 @@
 
     if (sub === 'finances') {
       const seasonId = state.portalCache.finSeasonId || null;
+      const eduId = state.data?.eduId || state.data?.card?.view?.eduId || state.data?.student?.educationInfo?.id || null;
       if (!state.portalCache.finData) {
-        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
         try {
-          const res = await window.bsma.getFinancesAndFellowship({ learningSeasonId: seasonId, page: 1, limit: 25 });
+          const res = await window.bsma.getFinancesAndFellowship({ learningSeasonId: seasonId, page: 1, limit: 25, eduId });
           if (epoch !== state.sessionEpoch) return;
           state.portalCache.finData = res;
         } catch (err) {
@@ -1365,8 +1760,25 @@
 
       const fd = state.portalCache.finData || {};
       const acc = fd.meta?.account || {};
-      const cur = CURRENCY_MAP[acc.currency] || acc.currencySymbol || '₾';
-      const verified = fd.verifyStatus?.verified || fd.verifyStatus?.result === 'yes' || fd.verifyStatus?.status === 1;
+      const pv = fd.portalAccountView || state.data?.dashboardInfo?.view || state.data?.card?.view || {};
+      const regInfo = fd.registrationInfo || state.data?.registrationInfo || null;
+      const extra = fd.officialExtra || null;
+      const cur = CURRENCY_MAP[acc.currency || pv.defaultCurrency] || acc.currencySymbol || '₾';
+      const verified = Boolean(
+        fd.verifyStatus?.verified ||
+        fd.verifyStatus?.result === 'yes' ||
+        fd.verifyStatus?.status === 1 ||
+        pv.financeVerified
+      );
+      const legacyFinAvailable = fd.legacyFinancesAvailable !== false;
+      const felBookingAvailable = fd.fellowshipBookingAvailable !== false;
+      const regHistory = Array.isArray(fd.registrationHistory) ? fd.registrationHistory : [];
+
+      const liveBalance = regInfo?.balance ?? acc.balance ?? null;
+      const creditLimit = regInfo?.calcCredits?.creditLimit ?? null;
+      const officialGpa = pv.gpa ?? extra?.gpa ?? null;
+      const officialCredits = pv.credit ?? extra?.credit ?? null;
+
       const availChildren = fd.fellowshipAvailable?.dates && typeof fd.fellowshipAvailable.dates === 'object'
         ? Object.values(fd.fellowshipAvailable.dates).flat()
         : [];
@@ -1378,9 +1790,11 @@
       contentEl.innerHTML = `
         <div class="card glass-panel" style="margin-bottom:14px;">
           <div class="card-header wrap-header">
-            <div style="display:flex;align-items:center;gap:10px;">
-              <h3 style="margin:0;">${escapeHtml(t('subFinances'))}</h3>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <h3 style="margin:0;">${escapeHtml(t('finPortalAccountTitle'))}</h3>
               <span class="badge ${verified ? 'badge-green' : 'badge-amber'}">${escapeHtml(verified ? t('finVerified') : t('finNotVerified'))}</span>
+              ${pv.allowBuyCredit !== undefined ? `<span class="badge badge-muted">${escapeHtml(pv.allowBuyCredit ? t('finBuyCreditAllowed') : t('finBuyCreditLocked'))}</span>` : ''}
+              ${extra?.validUntil ? `<span class="badge badge-blue">${escapeHtml(t('finValidUntil', { date: extra.validUntil }))}</span>` : ''}
             </div>
             ${Array.isArray(fd.learningYears) && fd.learningYears.length ? `
               <select id="fin-season-select" class="select-input compact">
@@ -1391,64 +1805,91 @@
           <div class="finance-kpi-grid">
             <div class="kpi-card">
               <div class="kpi-label">${escapeHtml(t('finBalance'))}</div>
-              <div class="kpi-value" style="color:var(--green);">${escapeHtml(acc.balance ?? 0)} ${escapeHtml(cur)}</div>
+              <div class="kpi-value" style="color:var(--green);">${liveBalance !== null ? `${escapeHtml(liveBalance)} ${escapeHtml(cur)}` : '—'}</div>
             </div>
             <div class="kpi-card">
-              <div class="kpi-label">${escapeHtml(t('finDebt'))}</div>
-              <div class="kpi-value" style="color:${Number(acc.debt || 0) > 0 ? 'var(--red)' : 'var(--text)'};">${escapeHtml(acc.debt ?? 0)} ${escapeHtml(cur)}</div>
+              <div class="kpi-label">${escapeHtml(t('finCreditLimit'))}</div>
+              <div class="kpi-value">${creditLimit !== null ? escapeHtml(creditLimit) : '—'}</div>
             </div>
             <div class="kpi-card">
-              <div class="kpi-label">${escapeHtml(t('finUntapped'))}</div>
-              <div class="kpi-value">${escapeHtml(acc.untapped ?? 0)} ${escapeHtml(cur)}</div>
+              <div class="kpi-label">${escapeHtml(t('finOfficialGpa'))}</div>
+              <div class="kpi-value" style="color:#60a5fa;">${officialGpa !== null ? escapeHtml(Number(officialGpa).toFixed(2)) : '—'}</div>
             </div>
             <div class="kpi-card">
-              <div class="kpi-label">${escapeHtml(t('finStartBalance'))}</div>
-              <div class="kpi-value">${escapeHtml(fd.meta?.startBalance ?? 0)} ${escapeHtml(cur)}</div>
+              <div class="kpi-label">${escapeHtml(t('finOfficialCredits'))}</div>
+              <div class="kpi-value">${officialCredits !== null ? `${escapeHtml(officialCredits)} ECTS` : '—'}</div>
             </div>
           </div>
+          ${(!legacyFinAvailable && !felBookingAvailable)
+            ? `<div class="info-banner" style="margin-top:12px;">ℹ ${escapeHtml(t('finLegacyUnavailable'))}</div>`
+            : ''}
         </div>
 
-        <div class="card glass-panel" style="margin-bottom:14px;">
-          <h3>${escapeHtml(t('fellowshipTitle'))}</h3>
-          ${fd.stipendiaInfo?.result === true ? `<div class="info-banner" style="margin-bottom:10px;">🎓 ${escapeHtml(t('stipendiaAlertWarn'))}</div>` : ''}
-          <div style="margin-bottom:10px;">
-            <strong>${escapeHtml(t('fellowshipMyDates'))}:</strong>
-            ${myDates.length === 0 ? `<span class="muted small"> —</span>` : myDates.map((d, i) => `
-              <div class="exam-slot-pill" style="margin-top:6px;">
-                <span>${escapeHtml(d.examDateTime || d.examDate || JSON.stringify(d))}</span>
-                <button type="button" class="btn-ghost btn-xs btn-danger-ghost" data-fel-cancel="${i}">${escapeHtml(t('cancelBtn'))}</button>
-              </div>
-            `).join('')}
-          </div>
-          <div>
-            <strong>${escapeHtml(t('fellowshipAvailable'))}:</strong>
-            ${availList.length === 0 ? `<span class="muted small"> —</span>` : availList.slice(0, 12).map((d, i) => `
-              <div class="exam-slot-pill" style="margin-top:6px;">
-                <span>${escapeHtml(d.examDateTime || d.examDate || JSON.stringify(d))}</span>
-                <button type="button" class="btn-primary btn-xs" data-fel-reserve="${i}" ${d.disable === 'yes' ? 'disabled' : ''}>${escapeHtml(t('reserveBtn'))}</button>
-              </div>
-            `).join('')}
-          </div>
-        </div>
+        ${fd.stipendiaInfo?.result === true ? `<div class="info-banner" style="margin-bottom:14px;">${escapeHtml(t('stipendiaAlertWarn'))}</div>` : ''}
 
-        <div class="card glass-panel">
-          <h3>${escapeHtml(t('finPaymentsHistory'))}</h3>
-          ${Array.isArray(fd.events) && fd.events.length ? `
+        ${regHistory.length ? `
+          <div class="card glass-panel" style="margin-bottom:14px;">
+            <h3>${escapeHtml(t('regHistoryTitle'))}</h3>
             <table class="portal-data-table">
-              <thead><tr><th>ID</th><th>Action</th><th>Amount</th><th>Date</th></tr></thead>
+              <thead><tr><th>ID</th><th>${escapeHtml(t('tableSeason'))}</th><th>${escapeHtml(t('tableYear'))}</th><th>${escapeHtml(t('tableCreditLimit'))}</th></tr></thead>
               <tbody>
-                ${fd.events.map((ev) => `
+                ${regHistory.map((rh) => `
                   <tr>
-                    <td>${escapeHtml(ev.id ?? '—')}</td>
-                    <td>${escapeHtml(pickText(ev.action || ev.type || ev.description, '—'))}</td>
-                    <td><strong>${escapeHtml(ev.amount ?? '—')} ${escapeHtml(cur)}</strong></td>
-                    <td>${escapeHtml(ev.date || ev.created_at || '—')}</td>
+                    <td>${escapeHtml(rh.id ?? '—')}</td>
+                    <td>${escapeHtml(rh.comment || rh.season || '—')}</td>
+                    <td>${escapeHtml(rh.seasonYear || rh.year || '—')}</td>
+                    <td>${escapeHtml(rh.semesterCredit || rh.yearCreditLimit || '—')}</td>
                   </tr>
                 `).join('')}
               </tbody>
             </table>
-          ` : `<div class="muted small">—</div>`}
-        </div>
+          </div>
+        ` : ''}
+
+        ${felBookingAvailable ? `
+          <div class="card glass-panel" style="margin-bottom:14px;">
+            <h3>${escapeHtml(t('fellowshipTitle'))}</h3>
+            <div style="margin-bottom:10px;">
+              <strong>${escapeHtml(t('fellowshipMyDates'))}:</strong>
+              ${myDates.length === 0 ? `<span class="muted small"> —</span>` : myDates.map((d, i) => `
+                <div class="exam-slot-pill" style="margin-top:6px;">
+                  <span>${escapeHtml(d.examDateTime || d.examDate || JSON.stringify(d))}</span>
+                  <button type="button" class="btn-ghost btn-xs btn-danger-ghost" data-fel-cancel="${i}">${escapeHtml(t('cancelBtn'))}</button>
+                </div>
+              `).join('')}
+            </div>
+            <div>
+              <strong>${escapeHtml(t('fellowshipAvailable'))}:</strong>
+              ${availList.length === 0 ? `<span class="muted small"> —</span>` : availList.slice(0, 12).map((d, i) => `
+                <div class="exam-slot-pill" style="margin-top:6px;">
+                  <span>${escapeHtml(d.examDateTime || d.examDate || JSON.stringify(d))}</span>
+                  <button type="button" class="btn-primary btn-xs" data-fel-reserve="${i}" ${d.disable === 'yes' ? 'disabled' : ''}>${escapeHtml(t('reserveBtn'))}</button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${legacyFinAvailable ? `
+          <div class="card glass-panel">
+            <h3>${escapeHtml(t('finPaymentsHistory'))}</h3>
+            ${Array.isArray(fd.events) && fd.events.length ? `
+              <table class="portal-data-table">
+                <thead><tr><th>ID</th><th>${escapeHtml(t('tableAction'))}</th><th>${escapeHtml(t('tableAmount'))}</th><th>${escapeHtml(t('tableDate'))}</th></tr></thead>
+                <tbody>
+                  ${fd.events.map((ev) => `
+                    <tr>
+                      <td>${escapeHtml(ev.id ?? '—')}</td>
+                      <td>${escapeHtml(pickText(ev.action || ev.type || ev.description, '—'))}</td>
+                      <td><strong>${escapeHtml(ev.amount ?? '—')} ${escapeHtml(cur)}</strong></td>
+                      <td>${escapeHtml(ev.date || ev.created_at || '—')}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            ` : `<div class="muted small">—</div>`}
+          </div>
+        ` : ''}
       `;
 
       document.getElementById('fin-season-select')?.addEventListener('change', (e) => {
@@ -1494,7 +1935,7 @@
       });
     } else if (sub === 'docs') {
       if (!state.portalCache.docsData) {
-        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
         try {
           const res = await window.bsma.getDocsAndCommands({ page: 1, limit: 25 });
           if (epoch !== state.sessionEpoch) return;
@@ -1534,7 +1975,7 @@
           <h3>${escapeHtml(t('commandsTitle'))}</h3>
           ${!dd.commands.length ? `<div class="muted small">${escapeHtml(t('noCommands'))}</div>` : `
             <table class="portal-data-table">
-              <thead><tr><th>ID</th><th>Type</th><th>Start Date</th><th>Description</th></tr></thead>
+              <thead><tr><th>ID</th><th>${escapeHtml(t('tableType'))}</th><th>${escapeHtml(t('tableStartDate'))}</th><th>${escapeHtml(t('tableDescription'))}</th></tr></thead>
               <tbody>
                 ${dd.commands.map((cmd) => `
                   <tr>
@@ -1571,7 +2012,7 @@
     } else {
       // Grade Appeals & Chancellery
       if (!state.portalCache.chancelleryData) {
-        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
         try {
           const res = await window.bsma.getChancellery({ page: 1, limit: 20 });
           if (epoch !== state.sessionEpoch) return;
@@ -1637,7 +2078,7 @@
           const target = document.getElementById(`appeal-comments-${id}`);
           if (!target) return;
           target.classList.remove('hidden');
-          target.innerHTML = `<div class="muted small">${escapeHtml(t('loadingDetails'))}</div>`;
+          target.innerHTML = `<div class="muted small sonar">${escapeHtml(t('loadingDetails'))}</div>`;
           try {
             const res = await window.bsma.getAppealComments({ id: Number(id) });
             const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
@@ -1661,14 +2102,18 @@
     const container = document.getElementById('analytics-official-gpa');
     if (!container) return;
 
-    const eduId = state.data?.card?.edu?.id || state.data?.student?.educationInfo?.id;
+    const eduId =
+      state.data?.eduId ||
+      state.data?.card?.view?.eduId ||
+      state.data?.card?.edu?.id ||
+      state.data?.student?.educationInfo?.id;
     if (!eduId) {
       container.innerHTML = `<div class="muted small">${escapeHtml(t('officialGpaEmpty'))}</div>`;
       return;
     }
 
     if (!state.portalCache.officialGpa) {
-      container.innerHTML = `<div class="muted small">${escapeHtml(t('loadingDetails'))}</div>`;
+      container.innerHTML = `<div class="muted small sonar">${escapeHtml(t('loadingDetails'))}</div>`;
       try {
         const res = await window.bsma.getOfficialGpa({ eduId });
         if (epoch !== state.sessionEpoch) return;
@@ -1685,18 +2130,18 @@
     const ds = mode === 'season' ? state.portalCache.officialGpa.bySeason : state.portalCache.officialGpa.bySemester;
     const labels = Array.isArray(ds?.labels) ? ds.labels : [];
     const values = Array.isArray(ds?.data) ? ds.data : [];
-    const colors = Array.isArray(ds?.colors) ? ds.colors : [];
+
 
     const barsHtml = labels.length && values.length
       ? `<div class="gpa-bar-chart">
           ${labels.map((lbl, idx) => {
             const val = Number(values[idx] || 0);
             const hPct = Math.max(8, Math.min(100, Math.round((val / 4.0) * 100)));
-            const col = colors[idx] || '#38bdf8';
+            const col = idx % 2 ? 'var(--brass)' : 'var(--aqua)';
             return `
               <div class="gpa-bar-col">
                 <strong style="font-size:12px;">${val.toFixed(2)}</strong>
-                <div class="gpa-bar-fill" style="height:${hPct}%;background:${escapeHtml(col)};"></div>
+                <div class="bar-scale"><div class="gpa-bar-fill" style="height:${hPct}%;--bar-color:${col};--step:${Math.min(350, idx * 40)}ms"></div></div>
                 <span class="muted small" style="text-align:center;">${escapeHtml(String(lbl))}</span>
               </div>
             `;
@@ -1736,7 +2181,7 @@
       return;
     }
 
-    target.innerHTML = `<div class="muted small">${escapeHtml(t('loadingDetails'))}</div>`;
+    target.innerHTML = `<div class="muted small sonar">${escapeHtml(t('loadingDetails'))}</div>`;
     try {
       const res = await window.bsma.getSubjectComments({ resultId: book.id });
       if (epoch !== state.sessionEpoch) return;
@@ -1761,37 +2206,309 @@
   }
 
   // ============================================================================
-  // H. BSMA LIBRARY (#tab-library)
+  // H. BSMA LIBRARY (#tab-library) — Login Gate + Reading Now / Read Later Shelves
   // ============================================================================
+  function getLibUserKey(suffix) {
+    const uname = String(ctx().state.username || 'guest').trim().toLowerCase() || 'guest';
+    return `bsma_lib_${suffix}_${uname}`;
+  }
+
+  function loadReadingShelves() {
+    try {
+      const raw = localStorage.getItem(getLibUserKey('shelves'));
+      const parsed = raw ? JSON.parse(raw) : {};
+      return {
+        readingNow: Array.isArray(parsed.readingNow) ? parsed.readingNow : [],
+        readLater: Array.isArray(parsed.readLater) ? parsed.readLater : [],
+      };
+    } catch {
+      return { readingNow: [], readLater: [] };
+    }
+  }
+
+  function saveReadingShelves(shelves) {
+    try {
+      localStorage.setItem(getLibUserKey('shelves'), JSON.stringify(shelves));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function makeShelfBookKey(book) {
+    if (book?.id !== undefined && book?.id !== null && String(book.id).trim() !== '') {
+      return `id:${String(book.id).trim()}`;
+    }
+    const title = String(book?.title || '').trim().toLowerCase();
+    const author = String(book?.author || '').trim().toLowerCase();
+    return `custom:${title}::${author}`;
+  }
+
+  function upsertShelfBook(shelfName, book) {
+    const shelves = loadReadingShelves();
+    const key = book.key || makeShelfBookKey(book);
+    const otherName = shelfName === 'readingNow' ? 'readLater' : 'readingNow';
+    const existing = shelves[shelfName].find((x) => x.key === key) || shelves[otherName].find((x) => x.key === key);
+
+    shelves[otherName] = shelves[otherName].filter((x) => x.key !== key);
+    shelves[shelfName] = shelves[shelfName].filter((x) => x.key !== key);
+
+    shelves[shelfName].unshift({
+      key,
+      id: book.id ?? existing?.id ?? null,
+      title: String(book.title || existing?.title || 'Book').trim(),
+      author: String(book.author || existing?.author || '').trim(),
+      year: String(book.year || book.publishedYear || existing?.year || '').trim(),
+      category: String(book.category || existing?.category || '').trim(),
+      coverUrl: String(book.coverUrl || existing?.coverUrl || '').trim(),
+      url: String(book.url || existing?.url || '').trim(),
+      progress: Number.isFinite(Number(book.progress)) ? Math.min(100, Math.max(0, Number(book.progress))) : (existing?.progress || 0),
+      note: book.note !== undefined ? String(book.note) : (existing?.note || ''),
+      addedAt: existing?.addedAt || new Date().toISOString().slice(0, 10),
+    });
+
+    saveReadingShelves(shelves);
+    return shelves;
+  }
+
+  function removeShelfBook(shelfName, key) {
+    const shelves = loadReadingShelves();
+    shelves[shelfName] = shelves[shelfName].filter((x) => x.key !== key);
+    saveReadingShelves(shelves);
+    return shelves;
+  }
+
+  function updateReadingBookMeta(key, patch) {
+    const shelves = loadReadingShelves();
+    const target = shelves.readingNow.find((x) => x.key === key);
+    if (!target) return shelves;
+    if (patch.progress !== undefined) {
+      target.progress = Math.min(100, Math.max(0, Number(patch.progress) || 0));
+    }
+    if (patch.note !== undefined) {
+      target.note = String(patch.note);
+    }
+    saveReadingShelves(shelves);
+    return shelves;
+  }
+
   let libBound = false;
   function bindLibraryControls() {
     if (libBound) return;
     libBound = true;
+
+    document.getElementById('library-content')?.addEventListener('error', (e) => {
+      if (e.target && e.target.classList?.contains('lib-cover-img')) {
+        e.target.remove();
+      }
+    }, true);
+
+    document.getElementById('lib-login-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const { state, t, showToast } = ctx();
+      const pnEl = document.getElementById('lib-login-pn');
+      const psEl = document.getElementById('lib-login-ps');
+      const remEl = document.getElementById('lib-login-remember');
+      const errEl = document.getElementById('lib-login-error');
+      const btn = document.getElementById('lib-login-submit');
+
+      const pn = pnEl?.value?.trim() || '';
+      const ps = psEl?.value?.trim() || '';
+      const remember = Boolean(remEl?.checked);
+      if (errEl) errEl.classList.add('hidden');
+      if (!pn || !ps) return;
+
+      if (btn) btn.disabled = true;
+      try {
+        const res = await window.bsma.loginLibrary({ pn, ps, remember });
+        state.portalCache.libAuth = {
+          checked: true,
+          connected: Boolean(res?.connected),
+          pn: res?.pn || pn,
+          categories: Array.isArray(res?.categories) ? res.categories : [],
+        };
+        if (psEl) psEl.value = '';
+        if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('goalReached');
+        showToast(t('libUnlockedToast'));
+        renderLibrary();
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message;
+          errEl.classList.remove('hidden');
+        }
+        if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('errorTone');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById('lib-lock-btn')?.addEventListener('click', async () => {
+      const { state, t, showToast } = ctx();
+      try {
+        await window.bsma.logoutLibrarySession?.();
+      } catch {
+        // ignore
+      }
+      state.portalCache.libAuth = { checked: true, connected: false, pn: '', categories: [] };
+      state.portalCache.libLoadedKey = null;
+      state.portalCache.elibLoadedKey = null;
+      state.portalCache.elibItems = null;
+      state.portalCache.elibIndex = null;
+      state.portalCache.elibCategory = 'ALL';
+      showToast(t('libSignedOutToast'));
+      renderLibrary();
+    });
+
     document.getElementById('lib-search-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const { state } = ctx();
       state.portalCache.libPage = 1;
       state.portalCache.libLoadedKey = null;
+      state.portalCache.elibLoadedKey = null;
+      if ((state.portalCache.libMode || 'elib') === 'elib') {
+        state.portalCache.elibCategory = '';
+      }
       renderLibrary();
     });
+  }
+
+  async function ensureLibraryAuthState() {
+    const { state } = ctx();
+    if (state.portalCache.libAuth?.checked) {
+      return state.portalCache.libAuth;
+    }
+    try {
+      const res = await window.bsma.getLibrarySessionStatus?.();
+      state.portalCache.libAuth = {
+        checked: true,
+        connected: Boolean(res?.connected),
+        pn: res?.pn || '',
+        categories: Array.isArray(res?.categories) ? res.categories : [],
+      };
+    } catch {
+      state.portalCache.libAuth = { checked: true, connected: false, pn: '', categories: [] };
+    }
+    return state.portalCache.libAuth;
+  }
+
+  function pickBookCoverStyle(category = '', title = '') {
+    const src = `${category} ${title}`.toLowerCase();
+    if (/(ნავიგ|navig|imo|კონვენც|colreg|maritime|საზღვაო|გემ|ship|sea|port|ნავსადგურ)/.test(src)) {
+      return { theme: 'navy', icon: 'compass' };
+    }
+    if (/(მექანიკ|საინჟინ|ფიზიკ|engine|mechan|phys|electr|ტექნ|ლაბორატ)/.test(src)) {
+      return { theme: 'teal', icon: 'helm' };
+    }
+    if (/(მათემ|ინფორმ|math|comput|inform|program|it|code)/.test(src)) {
+      return { theme: 'indigo', icon: 'grid' };
+    }
+    if (/(ეკონომ|ფინანს|ბიზნეს|მენეჯმ|მარკეტ|ლოგისტიკ|econ|financ|busin|manag|logist)/.test(src)) {
+      return { theme: 'emerald', icon: 'chart' };
+    }
+    if (/(ინგლის|ფსიქოლ|ტურიზმ|english|lang|psych|tour)/.test(src)) {
+      return { theme: 'burgundy', icon: 'book' };
+    }
+    // Deterministic hash fallback across maritime themes
+    let h = 0;
+    for (let i = 0; i < src.length; i++) h = ((h << 5) - h + src.charCodeAt(i)) | 0;
+    const themes = ['navy', 'teal', 'indigo', 'emerald', 'burgundy'];
+    return { theme: themes[Math.abs(h) % themes.length], icon: 'book' };
+  }
+
+  function getBookEmblemSvg(kind) {
+    if (kind === 'compass') {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="8.5"/><polygon points="12,5.5 14.2,12 12,18.5 9.8,12" fill="currentColor" fill-opacity=".28"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg>`;
+    }
+    if (kind === 'helm') {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.2 2.2m8.4 8.4 2.2 2.2m0-12.8-2.2 2.2m-8.4 8.4-2.2 2.2"/></svg>`;
+    }
+    if (kind === 'grid') {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 10h16M10 4v16"/></svg>`;
+    }
+    if (kind === 'chart') {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 19h16M6 16v-4m4 4V8m4 8v-6m4 6V6"/></svg>`;
+    }
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H19v18H7.5A2.5 2.5 0 0 0 5 22V4.5Z"/><path d="M5 18.5A2.5 2.5 0 0 1 7.5 16H19"/></svg>`;
+  }
+
+  function renderBookCoverFrame({ title = 'Book', category = '', year = '', coverUrl = '', url = '' }, escapeHtml) {
+    const { theme, icon } = pickBookCoverStyle(category, title);
+    const words = String(title || '').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    const monogram = words.length >= 2
+      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+      : (words[0]?.slice(0, 2) || 'BS').toUpperCase();
+    const extMatch = String(url || '').match(/\.(pdf|docx?|djvu|epub|zip)(?:\?|$)/i);
+    const badge = year ? String(year).slice(0, 4) : (extMatch ? extMatch[1].toUpperCase() : 'BSMA');
+    const safeCover = coverUrl && isSafeHttpUrl(coverUrl) ? coverUrl : '';
+
+    return `
+      <div class="lib-cover-frame" aria-hidden="true">
+        <div class="lib-cover-book lib-cover-${theme}">
+          <span class="lib-cover-spine"></span>
+          <span class="lib-cover-border"></span>
+          <span class="lib-cover-emblem">${getBookEmblemSvg(icon)}</span>
+          <span class="lib-cover-monogram">${escapeHtml(monogram)}</span>
+          <span class="lib-cover-tag">${escapeHtml(badge)}</span>
+          ${safeCover ? `<img class="lib-cover-img" src="${escapeHtml(safeCover)}" alt="" loading="lazy" />` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderManualAddBar(shelfName, t, escapeHtml) {
+    return `
+      <form id="lib-manual-add-form" class="card glass-panel lib-manual-add" data-target-shelf="${escapeHtml(shelfName)}" style="margin-bottom:14px;">
+        <div class="lib-manual-add-row">
+          <input id="lib-manual-title" type="text" class="search-input" placeholder="${escapeHtml(t('libAddTitlePh'))}" required />
+          <input id="lib-manual-author" type="text" class="search-input" placeholder="${escapeHtml(t('libSearchAuthorPh'))}" />
+          <button type="submit" class="btn-primary btn-sm">${escapeHtml(shelfName === 'readingNow' ? t('libAddReadingBtn') : t('libAddLaterBtn'))}</button>
+        </div>
+      </form>
+    `;
   }
 
   async function renderLibrary() {
     bindLibraryControls();
     const { state, t, escapeHtml, showToast, handleApiError } = ctx();
     const epoch = state.sessionEpoch;
+    const lockGate = document.getElementById('library-lock-gate');
+    const unlockedShell = document.getElementById('library-unlocked-shell');
     const subtabsEl = document.getElementById('library-subtabs');
     const searchForm = document.getElementById('lib-search-form');
     const contentEl = document.getElementById('library-content');
     const pagEl = document.getElementById('library-pagination');
     if (!subtabsEl || !contentEl) return;
 
-    const mode = state.portalCache.libMode || 'catalog';
+    const auth = await ensureLibraryAuthState();
+    if (epoch !== state.sessionEpoch) return;
+
+    if (!auth.connected) {
+      lockGate?.classList.remove('hidden');
+      unlockedShell?.classList.add('hidden');
+      const pnInput = document.getElementById('lib-login-pn');
+      if (pnInput && !pnInput.value && state.username && /^\d+$/.test(String(state.username).trim())) {
+        pnInput.value = String(state.username).trim();
+      }
+      return;
+    }
+
+    lockGate?.classList.add('hidden');
+    unlockedShell?.classList.remove('hidden');
+
+    const sessionBadge = document.getElementById('lib-session-badge');
+    if (sessionBadge) {
+      sessionBadge.textContent = t('libSessionConnected');
+      sessionBadge.className = 'badge badge-green';
+    }
+
+    const shelves = loadReadingShelves();
+    const mode = state.portalCache.libMode || 'elib';
     const page = Number(state.portalCache.libPage || 1);
 
     subtabsEl.innerHTML = [
+      { id: 'elib', label: t('libTabElib') },
       { id: 'catalog', label: t('libTabCatalog') },
-      { id: 'myCatalog', label: t('libTabSaved') },
+      { id: 'readingNow', label: `${t('libTabReadingNow')} (${shelves.readingNow.length})` },
+      { id: 'readLater', label: `${t('libTabReadLater')} (${shelves.readLater.length})` },
       { id: 'borrowed', label: t('libTabBorrowed') },
     ].map((tb) => `
       <button type="button" class="subtab-btn ${mode === tb.id ? 'active' : ''}" data-lib-mode="${tb.id}">${escapeHtml(tb.label)}</button>
@@ -1805,8 +2522,292 @@
       });
     });
 
+    const isShelfMode = mode === 'readingNow' || mode === 'readLater';
     if (searchForm) {
-      searchForm.classList.toggle('hidden', mode === 'borrowed');
+      searchForm.classList.toggle('hidden', mode === 'borrowed' || isShelfMode);
+      const langSel = document.getElementById('lib-filter-lang');
+      const typeSel = document.getElementById('lib-filter-type');
+      const hidePortalFilters = mode === 'elib';
+      langSel?.closest('.select-face')?.classList.toggle('hidden', hidePortalFilters);
+      typeSel?.closest('.select-face')?.classList.toggle('hidden', hidePortalFilters);
+    }
+
+    const readingSet = new Set(shelves.readingNow.map((x) => x.key));
+    const laterSet = new Set(shelves.readLater.map((x) => x.key));
+
+    // PERSONAL SHELVES: READING NOW & READ LATER
+    if (isShelfMode) {
+      if (pagEl) pagEl.classList.add('hidden');
+      const list = shelves[mode] || [];
+      const addFormHtml = renderManualAddBar(mode, t, escapeHtml);
+
+      if (mode === 'readingNow') {
+        contentEl.innerHTML = `
+          ${addFormHtml}
+          ${!list.length
+            ? `<div class="card glass-panel"><div class="muted">${escapeHtml(t('libReadingNowEmpty'))}</div></div>`
+            : `<div class="library-grid">
+                ${list.map((bk) => `
+                  <div class="lib-book-card lib-shelf-card" data-shelf-key="${escapeHtml(bk.key)}">
+                    <div class="lib-book-top">
+                      ${renderBookCoverFrame(bk, escapeHtml)}
+                      <div class="lib-book-info">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                          <div class="row-title">${escapeHtml(bk.title)}</div>
+                          <span class="badge badge-blue">${Math.round(bk.progress || 0)}%</span>
+                        </div>
+                        ${bk.author ? `<div class="row-sub" style="margin-top:4px;">${escapeHtml(bk.author)}</div>` : ''}
+                        ${bk.year ? `<div class="muted small" style="margin-top:2px;">${escapeHtml(bk.year)}</div>` : ''}
+                      </div>
+                    </div>
+                    <div class="lib-progress-wrap">
+                      <div style="display:flex;justify-content:space-between;font-size:11.5px;" class="muted">
+                        <span>${escapeHtml(t('libProgressLabel'))}</span>
+                        <strong class="lib-progress-val">${Math.round(bk.progress || 0)}%</strong>
+                      </div>
+                      <input type="range" class="lib-progress-slider" min="0" max="100" value="${Math.round(bk.progress || 0)}" data-reading-progress="${escapeHtml(bk.key)}" />
+                      <input type="text" class="search-input lib-note-input" value="${escapeHtml(bk.note || '')}" placeholder="${escapeHtml(t('libNotePh'))}" data-reading-note="${escapeHtml(bk.key)}" />
+                    </div>
+                    <div class="lib-card-actions">
+                      ${bk.url && isSafeHttpUrl(bk.url) ? `<button type="button" class="btn-primary btn-xs" ${bk.url.startsWith('https://library.bsma.edu.ge') ? `data-elib-open-url="${escapeHtml(bk.url)}" data-elib-open-title="${escapeHtml(bk.title)}"` : `data-ext-url="${escapeHtml(bk.url)}"`}>↗ ${escapeHtml(t('openBtn'))}</button>` : ''}
+                      <button type="button" class="btn-ghost btn-xs" data-shelf-move-later="${escapeHtml(bk.key)}">${escapeHtml(t('libMoveToLaterBtn'))}</button>
+                      <button type="button" class="btn-ghost btn-xs btn-danger-ghost" data-shelf-remove="${escapeHtml(bk.key)}">${escapeHtml(t('libRemoveBook'))}</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>`}
+        `;
+      } else {
+        contentEl.innerHTML = `
+          ${addFormHtml}
+          ${!list.length
+            ? `<div class="card glass-panel"><div class="muted">${escapeHtml(t('libReadLaterEmpty'))}</div></div>`
+            : `<div class="library-grid">
+                ${list.map((bk) => `
+                  <div class="lib-book-card lib-shelf-card" data-shelf-key="${escapeHtml(bk.key)}">
+                    <div class="lib-book-top">
+                      ${renderBookCoverFrame(bk, escapeHtml)}
+                      <div class="lib-book-info">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                          <div class="row-title">${escapeHtml(bk.title)}</div>
+                          <span class="badge badge-amber">${escapeHtml(t('libTabReadLater'))}</span>
+                        </div>
+                        ${bk.author ? `<div class="row-sub" style="margin-top:4px;">${escapeHtml(bk.author)}</div>` : ''}
+                        ${bk.year ? `<div class="muted small" style="margin-top:2px;">${escapeHtml(bk.year)}</div>` : ''}
+                        ${bk.addedAt ? `<div class="muted small" style="margin-top:4px;">${escapeHtml(bk.addedAt)}</div>` : ''}
+                      </div>
+                    </div>
+                    <div class="lib-card-actions">
+                      <button type="button" class="btn-primary btn-xs" data-shelf-start-reading="${escapeHtml(bk.key)}">${escapeHtml(t('libStartReadingBtn'))}</button>
+                      ${bk.url && isSafeHttpUrl(bk.url) ? `<button type="button" class="btn-ghost btn-xs" ${bk.url.startsWith('https://library.bsma.edu.ge') ? `data-elib-open-url="${escapeHtml(bk.url)}" data-elib-open-title="${escapeHtml(bk.title)}"` : `data-ext-url="${escapeHtml(bk.url)}"`}>↗ ${escapeHtml(t('openBtn'))}</button>` : ''}
+                      <button type="button" class="btn-ghost btn-xs btn-danger-ghost" data-shelf-remove="${escapeHtml(bk.key)}">${escapeHtml(t('libRemoveBook'))}</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>`}
+        `;
+      }
+
+      contentEl.querySelector('#lib-manual-add-form')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const title = contentEl.querySelector('#lib-manual-title')?.value?.trim() || '';
+        const author = contentEl.querySelector('#lib-manual-author')?.value?.trim() || '';
+        if (!title) return;
+        upsertShelfBook(mode, { title, author });
+        if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('libraryOpen');
+        showToast(mode === 'readingNow' ? t('libAddedReadingToast') : t('libAddedLaterToast'));
+        renderLibrary();
+      });
+
+      contentEl.querySelectorAll('[data-reading-progress]').forEach((slider) => {
+        slider.addEventListener('input', () => {
+          const val = Number(slider.value);
+          const card = slider.closest('.lib-shelf-card');
+          const lbl = card?.querySelector('.lib-progress-val');
+          const badge = card?.querySelector('.badge');
+          if (lbl) lbl.textContent = `${val}%`;
+          if (badge) badge.textContent = `${val}%`;
+          updateReadingBookMeta(slider.dataset.readingProgress, { progress: val });
+          if (val === 100 && typeof bsmaAudio !== 'undefined') bsmaAudio.play('goalReached');
+        });
+      });
+
+      contentEl.querySelectorAll('[data-reading-note]').forEach((input) => {
+        input.addEventListener('change', () => {
+          updateReadingBookMeta(input.dataset.readingNote, { note: input.value.trim() });
+        });
+      });
+
+      contentEl.querySelectorAll('[data-shelf-move-later]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const bk = shelves.readingNow.find((x) => x.key === btn.dataset.shelfMoveLater);
+          if (!bk) return;
+          upsertShelfBook('readLater', bk);
+          showToast(t('libAddedLaterToast'));
+          renderLibrary();
+        });
+      });
+
+      contentEl.querySelectorAll('[data-shelf-start-reading]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const bk = shelves.readLater.find((x) => x.key === btn.dataset.shelfStartReading);
+          if (!bk) return;
+          upsertShelfBook('readingNow', bk);
+          if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('libraryOpen');
+          showToast(t('libAddedReadingToast'));
+          renderLibrary();
+        });
+      });
+
+      contentEl.querySelectorAll('[data-shelf-remove]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          removeShelfBook(mode, btn.dataset.shelfRemove);
+          showToast(t('libBookRemoved'));
+          renderLibrary();
+        });
+      });
+      return;
+    }
+
+    // BSMA E-LIBRARY (library.bsma.edu.ge/?action=el_baza&lang=ge — full local index across all categories)
+    if (mode === 'elib') {
+      if (pagEl) pagEl.classList.add('hidden');
+      const categories = Array.isArray(auth.categories) ? auth.categories : [];
+      const titleQ = document.getElementById('lib-search-title')?.value?.trim() || '';
+      const authorQ = document.getElementById('lib-search-author')?.value?.trim() || '';
+      const activeCat = state.portalCache.elibCategory || 'ALL';
+
+      if (!state.portalCache.elibIndex) {
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('libIndexingAll'))}</div></div>`;
+        try {
+          const idxRes = await window.bsma.getAllElibBooks({ forceRefresh: false });
+          if (epoch !== state.sessionEpoch) return;
+          state.portalCache.elibIndex = idxRes || { items: [], total: 0, categoryCounts: {} };
+        } catch (err) {
+          if (epoch !== state.sessionEpoch) return;
+          if (/expired|sign in/i.test(err.message)) {
+            state.portalCache.libAuth = { checked: true, connected: false, pn: '', categories: [] };
+            renderLibrary();
+            return;
+          }
+          contentEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+          return;
+        }
+      }
+
+      const indexData = state.portalCache.elibIndex || { items: [], total: 0, categoryCounts: {} };
+      const allIndexed = Array.isArray(indexData.items) ? indexData.items : [];
+      const catCounts = indexData.categoryCounts || {};
+
+      const titleTokens = titleQ.toLowerCase().split(/\s+/).filter(Boolean);
+      const authorTokens = authorQ.toLowerCase().split(/\s+/).filter(Boolean);
+
+      const filtered = allIndexed.filter((bk) => {
+        if (activeCat !== 'ALL') {
+          const catList = Array.isArray(bk.categories) ? bk.categories : [bk.category];
+          if (!catList.includes(activeCat)) return false;
+        }
+        if (titleTokens.length) {
+          const hay = `${bk.title || ''} ${bk.category || ''}`.toLowerCase();
+          if (!titleTokens.every((tk) => hay.includes(tk))) return false;
+        }
+        if (authorTokens.length) {
+          const hayA = `${bk.author || ''} ${bk.title || ''}`.toLowerCase();
+          if (!authorTokens.every((tk) => hayA.includes(tk))) return false;
+        }
+        return true;
+      });
+
+      const catsHtml = `
+        <div class="card glass-panel" style="margin-bottom:14px;">
+          <div class="card-header wrap-header" style="margin-bottom:8px;">
+            <span class="muted small">${escapeHtml(t('libCategoriesLabel'))} (${allIndexed.length})</span>
+            <button id="elib-reindex-btn" type="button" class="btn-ghost btn-xs">${escapeHtml(t('refreshBtn'))}</button>
+          </div>
+          <div class="lib-cat-chips">
+            <button type="button" class="btn-ghost btn-xs ${activeCat === 'ALL' ? 'lib-shelf-active-now' : ''}" data-elib-cat="ALL">
+              ${escapeHtml(t('libAllCategories'))} (${allIndexed.length})
+            </button>
+            ${categories.map((c) => {
+              const cnt = catCounts[c.type];
+              const suffix = Number.isFinite(cnt) ? ` (${cnt})` : '';
+              return `<button type="button" class="btn-ghost btn-xs ${activeCat === c.type ? 'lib-shelf-active-now' : ''}" data-elib-cat="${escapeHtml(c.type)}">${escapeHtml(c.label)}${suffix}</button>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+
+      const shown = filtered.slice(0, 120);
+      contentEl.innerHTML = `
+        ${catsHtml}
+        ${!shown.length
+          ? `<div class="card glass-panel"><div class="muted">${escapeHtml(t('libElibEmpty'))}</div></div>`
+          : `<div class="library-grid">
+              ${shown.map((bk, idx) => {
+                const key = makeShelfBookKey(bk);
+                const isReading = readingSet.has(key);
+                const isLater = laterSet.has(key);
+                return `
+                  <div class="lib-book-card">
+                    <div class="lib-book-top">
+                      ${renderBookCoverFrame(bk, escapeHtml)}
+                      <div class="lib-book-info">
+                        <div class="row-title">${escapeHtml(bk.title)}</div>
+                        ${bk.author ? `<div class="row-sub" style="margin-top:4px;">${escapeHtml(bk.author)}</div>` : ''}
+                        ${bk.category ? `<div class="muted small" style="margin-top:4px;">${escapeHtml(bk.category)}</div>` : ''}
+                      </div>
+                    </div>
+                    <div class="lib-card-actions">
+                      ${bk.url && isSafeHttpUrl(bk.url) ? `<button type="button" class="btn-primary btn-xs" data-elib-open-url="${escapeHtml(bk.url)}" data-elib-open-title="${escapeHtml(bk.title)}">↗ ${escapeHtml(t('openBtn'))}</button>` : ''}
+                      <button type="button" class="btn-ghost btn-xs ${isReading ? 'lib-shelf-active-now' : ''}" data-elib-idx="${idx}" data-toggle-elib-shelf="readingNow">${escapeHtml(t('libTabReadingNow'))}</button>
+                      <button type="button" class="btn-ghost btn-xs ${isLater ? 'lib-shelf-active-later' : ''}" data-elib-idx="${idx}" data-toggle-elib-shelf="readLater">${escapeHtml(t('libTabReadLater'))}</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>`}
+      `;
+
+      contentEl.querySelector('#elib-reindex-btn')?.addEventListener('click', async () => {
+        delete state.portalCache.elibIndex;
+        contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('libIndexingAll'))}</div></div>`;
+        try {
+          const idxRes = await window.bsma.getAllElibBooks({ forceRefresh: true });
+          if (epoch !== state.sessionEpoch) return;
+          state.portalCache.elibIndex = idxRes || { items: [], total: 0, categoryCounts: {} };
+          renderLibrary();
+        } catch (err) {
+          if (epoch !== state.sessionEpoch) return;
+          contentEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+        }
+      });
+
+      contentEl.querySelectorAll('[data-elib-cat]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.portalCache.elibCategory = btn.dataset.elibCat;
+          renderLibrary();
+        });
+      });
+
+      contentEl.querySelectorAll('[data-toggle-elib-shelf]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const shelfName = btn.dataset.toggleElibShelf;
+          const bk = shown[Number(btn.dataset.elibIdx)];
+          if (!bk) return;
+          const key = makeShelfBookKey(bk);
+          const already = shelfName === 'readingNow' ? readingSet.has(key) : laterSet.has(key);
+          if (already) {
+            removeShelfBook(shelfName, key);
+            showToast(t('libBookRemoved'));
+          } else {
+            upsertShelfBook(shelfName, bk);
+            if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('libraryOpen');
+            showToast(shelfName === 'readingNow' ? t('libAddedReadingToast') : t('libAddedLaterToast'));
+          }
+          renderLibrary();
+        });
+      });
+      return;
     }
 
     if (!state.portalCache.libMeta) {
@@ -1838,7 +2839,7 @@
     const cacheKey = `${mode}:${page}:${titleQ}:${authorQ}:${langVal}:${typeVal}`;
 
     if (state.portalCache.libLoadedKey !== cacheKey) {
-      contentEl.innerHTML = `<div class="card glass-panel"><div class="muted">${escapeHtml(t('loadingDetails'))}</div></div>`;
+      contentEl.innerHTML = `<div class="card glass-panel"><div class="muted sonar">${escapeHtml(t('loadingDetails'))}</div></div>`;
       if (pagEl) pagEl.classList.add('hidden');
       try {
         if (mode === 'borrowed') {
@@ -1879,20 +2880,31 @@
       contentEl.innerHTML = !items.length
         ? `<div class="card glass-panel"><div class="muted">${escapeHtml(t('libBorrowedEmpty'))}</div></div>`
         : `<div class="library-grid">
-            ${items.map((b) => {
+            ${items.map((b, idx) => {
               const ex = b.exemplar || b;
               const returnDate = b.returnDate || '';
+              const titleText = pickText(ex.title || b.title, 'Book');
+              const key = makeShelfBookKey({ id: ex.id || b.id, title: titleText, author: ex.author });
+              const isReading = readingSet.has(key);
+              const isLater = laterSet.has(key);
               return `
                 <div class="lib-book-card">
-                  <div>
-                    <div class="row-title">${escapeHtml(pickText(ex.title || b.title, 'Book'))}</div>
-                    ${ex.author ? `<div class="row-sub" style="margin-top:4px;">${escapeHtml(ex.author)}</div>` : ''}
+                  <div class="lib-book-top">
+                    ${renderBookCoverFrame({ title: titleText, coverUrl: ex.image || ex.cover || b.image || '' }, escapeHtml)}
+                    <div class="lib-book-info">
+                      <div class="row-title">${escapeHtml(titleText)}</div>
+                      ${ex.author ? `<div class="row-sub" style="margin-top:4px;">${escapeHtml(ex.author)}</div>` : ''}
+                      <div class="muted small" style="margin-top:6px;">
+                        ${b.outDate ? `<div>${escapeHtml(t('libOutDate'))}: ${escapeHtml(b.outDate)}</div>` : ''}
+                        ${returnDate ? `<div><strong>${escapeHtml(t('libDueDate'))}:</strong> ${escapeHtml(returnDate)}</div>` : ''}
+                      </div>
+                    </div>
                   </div>
-                  <div class="muted small">
-                    ${b.outDate ? `<div>${escapeHtml(t('libOutDate'))}: ${escapeHtml(b.outDate)}</div>` : ''}
-                    ${returnDate ? `<div><strong>${escapeHtml(t('libDueDate'))}:</strong> ${escapeHtml(returnDate)}</div>` : ''}
+                  <div class="lib-card-actions">
+                    ${b.status ? `<span class="badge badge-blue">${escapeHtml(pickText(b.status, ''))}</span>` : ''}
+                    <button type="button" class="btn-ghost btn-xs ${isReading ? 'lib-shelf-active-now' : ''}" data-book-idx="${idx}" data-toggle-shelf="readingNow">${escapeHtml(t('libTabReadingNow'))}</button>
+                    <button type="button" class="btn-ghost btn-xs ${isLater ? 'lib-shelf-active-later' : ''}" data-book-idx="${idx}" data-toggle-shelf="readLater">${escapeHtml(t('libTabReadLater'))}</button>
                   </div>
-                  ${b.status ? `<span class="badge badge-blue">${escapeHtml(pickText(b.status, ''))}</span>` : ''}
                 </div>
               `;
             }).join('')}
@@ -1901,17 +2913,26 @@
       contentEl.innerHTML = !items.length
         ? `<div class="card glass-panel"><div class="muted">${escapeHtml(t('noSubjectsInSem'))}</div></div>`
         : `<div class="library-grid">
-            ${items.map((bk) => {
+            ${items.map((bk, idx) => {
               const saved = mode === 'myCatalog' || Boolean(bk.saved || bk.isSaved);
+              const titleText = pickText(bk.title || bk, 'Book');
+              const key = makeShelfBookKey({ id: bk.id, title: titleText, author: bk.author });
+              const isReading = readingSet.has(key);
+              const isLater = laterSet.has(key);
               return `
                 <div class="lib-book-card">
-                  <div>
-                    <div class="row-title">${escapeHtml(pickText(bk.title || bk, 'Book'))}</div>
-                    ${bk.author ? `<div class="row-sub" style="margin-top:4px;">${escapeHtml(bk.author)}</div>` : ''}
-                    ${bk.publishedYear ? `<div class="muted small" style="margin-top:2px;">${escapeHtml(bk.publishedYear)}</div>` : ''}
+                  <div class="lib-book-top">
+                    ${renderBookCoverFrame({ title: titleText, year: bk.publishedYear, coverUrl: bk.image || bk.cover || bk.coverUrl || '' }, escapeHtml)}
+                    <div class="lib-book-info">
+                      <div class="row-title">${escapeHtml(titleText)}</div>
+                      ${bk.author ? `<div class="row-sub" style="margin-top:4px;">${escapeHtml(bk.author)}</div>` : ''}
+                      ${bk.publishedYear ? `<div class="muted small" style="margin-top:2px;">${escapeHtml(bk.publishedYear)}</div>` : ''}
+                    </div>
                   </div>
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <div class="lib-card-actions">
                     <span class="badge ${bk.status === 1 ? 'badge-green' : 'badge-muted'}">${escapeHtml(pickText(bk.statusName || bk.status, 'Catalog'))}</span>
+                    <button type="button" class="btn-ghost btn-xs ${isReading ? 'lib-shelf-active-now' : ''}" data-book-idx="${idx}" data-toggle-shelf="readingNow">${escapeHtml(t('libTabReadingNow'))}</button>
+                    <button type="button" class="btn-ghost btn-xs ${isLater ? 'lib-shelf-active-later' : ''}" data-book-idx="${idx}" data-toggle-shelf="readLater">${escapeHtml(t('libTabReadLater'))}</button>
                     <button type="button" class="btn-ghost btn-xs" data-lib-bookmark="${escapeHtml(bk.id)}" data-lib-save="${saved ? '0' : '1'}">
                       ${escapeHtml(saved ? t('libRemoveBook') : t('libSaveBook'))}
                     </button>
@@ -1939,6 +2960,32 @@
       });
     }
 
+    contentEl.querySelectorAll('[data-toggle-shelf]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const shelfName = btn.dataset.toggleShelf;
+        const raw = items[Number(btn.dataset.bookIdx)];
+        if (!raw) return;
+        const ex = raw.exemplar || raw;
+        const bookObj = {
+          id: ex.id ?? raw.id ?? null,
+          title: pickText(ex.title || raw.title || raw, 'Book'),
+          author: ex.author || raw.author || '',
+          year: ex.publishedYear || raw.publishedYear || '',
+        };
+        const key = makeShelfBookKey(bookObj);
+        const alreadyOnShelf = shelfName === 'readingNow' ? readingSet.has(key) : laterSet.has(key);
+        if (alreadyOnShelf) {
+          removeShelfBook(shelfName, key);
+          showToast(t('libBookRemoved'));
+        } else {
+          upsertShelfBook(shelfName, bookObj);
+          if (typeof bsmaAudio !== 'undefined') bsmaAudio.play('libraryOpen');
+          showToast(shelfName === 'readingNow' ? t('libAddedReadingToast') : t('libAddedLaterToast'));
+        }
+        renderLibrary();
+      });
+    });
+
     if (pagEl) {
       if (total > limit) {
         pagEl.innerHTML = `
@@ -1963,7 +3010,9 @@
 
   window.bsmaPortalModules = {
     renderOverviewExtras,
+    renderSyncHealthChip,
     checkUnreadDeltaNotifications,
+    checkUpcomingClassReminders,
     renderSchedule,
     renderInteractiveExams,
     renderLms,

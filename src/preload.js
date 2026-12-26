@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('bsma', {
   activateLicense: (key) => ipcRenderer.invoke('license:activate', { key }),
   deactivateLicense: () => ipcRenderer.invoke('license:deactivate'),
   fetchAll: () => ipcRenderer.invoke('portal:fetchAll'),
+  getOfflineSnapshot: () => ipcRenderer.invoke('portal:getOfflineSnapshot'),
   fetchSubjectDetails: (resultId) => ipcRenderer.invoke('portal:fetchSubjectDetails', resultId),
   getSyllabus: (bookId, forceRefresh = false) =>
     ipcRenderer.invoke('syllabus:getParsed', { bookId, forceRefresh }),
@@ -20,6 +21,14 @@ contextBridge.exposeInMainWorld('bsma', {
   openSyllabusPdf: (bookId) => ipcRenderer.invoke('syllabus:openPdf', bookId),
   pickBackgroundImage: () => ipcRenderer.invoke('theme:pickBackgroundImage'),
   notify: (title, body) => ipcRenderer.invoke('notify:show', { title, body }),
+  notifyClassReminder: (params) => ipcRenderer.invoke('notify:classReminder', params),
+  getAppSettings: () => ipcRenderer.invoke('app:getSettings'),
+  setAppSettings: (patch) => ipcRenderer.invoke('app:setSettings', patch),
+  onTriggerSync: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('app:triggerSync', listener);
+    return () => ipcRenderer.removeListener('app:triggerSync', listener);
+  },
   getVersion: () => ipcRenderer.invoke('app:getVersion'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   installUpdate: (info) => ipcRenderer.invoke('update:install', info),
@@ -61,4 +70,10 @@ contextBridge.exposeInMainWorld('bsma', {
   getLibraryItems: (params) => ipcRenderer.invoke('portal:getLibraryItems', params),
   getBorrowedBooks: (params) => ipcRenderer.invoke('portal:getBorrowedBooks', params),
   toggleLibraryBookmark: (params) => ipcRenderer.invoke('portal:toggleLibraryBookmark', params),
+  getAcademyNews: (params) => ipcRenderer.invoke('portal:getAcademyNews', params),
+  getLibrarySessionStatus: () => ipcRenderer.invoke('library:getSessionStatus'),
+  loginLibrary: (params) => ipcRenderer.invoke('library:login', params),
+  getAllElibBooks: (params) => ipcRenderer.invoke('library:getAllElibBooks', params),
+  openElibBook: (params) => ipcRenderer.invoke('library:openElibBook', params),
+  logoutLibrarySession: () => ipcRenderer.invoke('library:logout'),
 });
